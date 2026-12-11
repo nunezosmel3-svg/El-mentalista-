@@ -383,7 +383,7 @@ class AssetManager:
                 self.diag.append("no encontrado: %s (indice=%d)" % (name, len(self._index or {})))
             return None
         try:
-            surf = pygame.image.load(found_path).convert_alpha()
+            surf = pygame.image.load(os.path.abspath(found_path)).convert_alpha()
             limpiar = (clean_bg or folder_hint in self.LIMPIAR) and not self._tiene_alfa(surf)
             escalar = pygame.transform.scale if pixel else pygame.transform.smoothscale
             # imágenes grandes: reducir primero y limpiar después (mucho más rápido)
@@ -411,7 +411,7 @@ class AssetManager:
         surf = None
         if path:
             try:
-                s = pygame.image.load(path).convert_alpha()
+                s = pygame.image.load(os.path.abspath(path)).convert_alpha()
                 if not self._tiene_alfa(s):
                     s = self.remove_white_bg(s)
                 r = s.get_bounding_rect(min_alpha=40)
@@ -431,7 +431,7 @@ class AssetManager:
         surf = None
         if path:
             try:
-                surf = pygame.image.load(path).convert_alpha()
+                surf = pygame.image.load(os.path.abspath(path)).convert_alpha()
             except Exception:
                 surf = None
         self.sprites[key] = surf
@@ -517,7 +517,7 @@ class AudioManager:
         try:
             mp3 = glob.glob("*.mp3")
             if mp3:
-                pygame.mixer.music.load(mp3[0])
+                pygame.mixer.music.load(os.path.abspath(mp3[0]))
                 pygame.mixer.music.set_volume(self.vol_musica)
                 pygame.mixer.music.play(-1)
         except Exception:
