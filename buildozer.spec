@@ -7,7 +7,7 @@ source.include_exts = py,png,jpg,jpeg,mp3,ogg,wav,json,txt,ttf
 source.exclude_dirs = Screenshots,output,__pycache__,.github,bin,.buildozer
 source.exclude_patterns = Untitled-1.py,aseprite.jpeg,x.jpeg,c.jpeg,savegame.json
 version = 1.0
-requirements = python3==3.11.5,hostpython3==3.11.5,pygame
+requirements = python3==3.10.12,hostpython3==3.10.12,pygame
 orientation = landscape
 fullscreen = 1
 android.permissions =
