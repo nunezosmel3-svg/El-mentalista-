@@ -215,15 +215,30 @@ def draw_panel(screen, rect, fill=(20, 20, 30), border=(220, 190, 130), alpha=23
         pygame.draw.rect(screen, border, rect, width, border_radius=radius)
 
 
+_TEXTO_CACHE = {}
+
+
+def _texto_render(font, text, color):
+    """Renderiza texto una sola vez y lo reutiliza (acelera mucho en moviles)."""
+    k = (id(font), text, tuple(color))
+    s = _TEXTO_CACHE.get(k)
+    if s is None:
+        if len(_TEXTO_CACHE) > 800:
+            _TEXTO_CACHE.clear()
+        s = font.render(text, True, color)
+        _TEXTO_CACHE[k] = s
+    return s
+
+
 def draw_text(screen, font, text, color, pos, shadow=True, center=False, right=False):
-    surf = font.render(text, True, color)
+    surf = _texto_render(font, text, color)
     x, y = pos
     if center:
         x -= surf.get_width() // 2
     elif right:
         x -= surf.get_width()
     if shadow:
-        screen.blit(font.render(text, True, (0, 0, 0)), (x + 2, y + 2))
+        screen.blit(_texto_render(font, text, (0, 0, 0)), (x + 2, y + 2))
     screen.blit(surf, (x, y))
     return surf.get_width()
 
@@ -395,6 +410,8 @@ class AssetManager:
                     surf = self.remove_white_bg(surf)
                 if size:
                     surf = escalar(surf, size)
+            if surf.get_width() * surf.get_height() >= 400000 and not self._tiene_alfa(surf):
+                surf = surf.convert()      # fondo opaco: dibujarlo es mucho mas rapido que con alfa
             self.images[cache_key] = surf
             return surf
         except Exception as e:
@@ -1043,6 +1060,11 @@ def crear_fondo_ajustado(engine, nombre, stretch=1.0, espejo=1, alternos=None):
     rw, rh = raw.get_size()
     w = int(rw * (ALTO / rh) * stretch)
     base = pygame.transform.smoothscale(raw, (w, ALTO))
+    try:
+        if not engine.assets._tiene_alfa(base):
+            base = base.convert()
+    except Exception:
+        pass
     if espejo <= 1:
         return base, w
     total = pygame.Surface((w * espejo, ALTO))
@@ -3265,14 +3287,14 @@ class GameEngine:
         return False
 
     def dibujar_touch(self, screen):
-        if self._touch_surf is None:
-            surf = pygame.Surface((ANCHO, ALTO), pygame.SRCALPHA)
-            self._touch_surf = surf
         # dibujo directo (sin superficie intermedia por fotograma)
         c = self.JOY_C
-        base = pygame.Surface((self.JOY_R * 2, self.JOY_R * 2), pygame.SRCALPHA)
-        pygame.draw.circle(base, (20, 20, 30, 110), (self.JOY_R, self.JOY_R), self.JOY_R)
-        pygame.draw.circle(base, (250, 214, 120, 160), (self.JOY_R, self.JOY_R), self.JOY_R, 3)
+        base = getattr(self, "_joy_base", None)
+        if base is None:
+            base = pygame.Surface((self.JOY_R * 2, self.JOY_R * 2), pygame.SRCALPHA)
+            pygame.draw.circle(base, (20, 20, 30, 110), (self.JOY_R, self.JOY_R), self.JOY_R)
+            pygame.draw.circle(base, (250, 214, 120, 160), (self.JOY_R, self.JOY_R), self.JOY_R, 3)
+            self._joy_base = base
         screen.blit(base, (c[0] - self.JOY_R, c[1] - self.JOY_R))
         kx, ky = c[0] + self.touch_dir[0] * self.JOY_R * 0.7, c[1] + self.touch_dir[1] * self.JOY_R * 0.7
         pygame.draw.circle(screen, (250, 214, 120), (int(kx), int(ky)), 38)
