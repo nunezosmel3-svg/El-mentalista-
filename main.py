@@ -271,6 +271,7 @@ class AssetManager:
         self.sprites = {}
         self.scaled_cache = {}
         self._index = None
+        self.diag = []          # diagnostico (se muestra en pantalla en Android si algo falla)
 
     # --- índice de archivos (se construye una sola vez) ---
     def _build_index(self):
@@ -378,6 +379,8 @@ class AssetManager:
             return self.images[cache_key]
         found_path = self.find_path(name, folder_hint)
         if not found_path:
+            if len(self.diag) < 3:
+                self.diag.append("no encontrado: %s (indice=%d)" % (name, len(self._index or {})))
             return None
         try:
             surf = pygame.image.load(found_path).convert_alpha()
@@ -394,7 +397,9 @@ class AssetManager:
                     surf = escalar(surf, size)
             self.images[cache_key] = surf
             return surf
-        except Exception:
+        except Exception as e:
+            if len(self.diag) < 3:
+                self.diag.append("%s: %s" % (found_path, repr(e)[:90]))
             return None
 
     def load_sprite(self, name, folder_hint="sprites"):
@@ -3346,6 +3351,13 @@ class GameEngine:
                     self.procesar_evento(event)
             self.update()
             self.render()
+            if self.touch and self.assets.diag:
+                try:
+                    ext = pygame.image.get_extended()
+                except Exception:
+                    ext = "?"
+                for i, l in enumerate(["DIAG ext=%s cwd=%s" % (ext, os.getcwd())[:110]] + self.assets.diag):
+                    draw_text(self.screen, self.font_small, l, (255, 80, 80), (10, 8 + i * 18))
             pygame.display.flip()
         if self.progreso.get("partida"):
             self.guardar()
