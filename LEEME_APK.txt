@@ -1,0 +1,24 @@
+APK DE "EL MENTALISTA: DERIVA FATAL"  (archivos NUEVOS; nada existente fue renombrado ni borrado)
+
+Archivos agregados en la carpeta raiz del proyecto:
+  - buildozer.spec                      -> configuracion del APK (horizontal, pantalla completa)
+  - .github/workflows/build-apk.yml     -> compila el APK automaticamente en GitHub (gratis)
+  - LEEME_APK.txt                       -> este archivo
+Cambios en main.py (solo adiciones, sin tocar nada existente):
+  - Controles tactiles (joystick virtual + botones E, Z, M, pausa y correr). Se activan solos en Android
+    o en PC con:  python main.py --touch
+  - En Android abre en pantalla completa.
+  Los clics/toques sobre mapa, menus y escondites siguen funcionando (el toque se traduce a clic).
+
+COMO OBTENER EL APK (opcion A: GitHub, sin instalar nada)
+  1. Crea una cuenta en github.com y un repositorio nuevo (privado esta bien).
+  2. Sube TODO el contenido de esta carpeta (incluida la carpeta oculta .github).
+  3. Entra a la pestana "Actions" -> "Construir APK" -> "Run workflow".
+  4. A los 20-40 min, abre la ejecucion y descarga "El-Mentalista-apk" (dentro esta el .apk).
+  5. Pasalo al telefono, permite "instalar apps desconocidas" e instalalo.
+
+OPCION B: Google Colab / Linux:  pip install buildozer cython==0.29.36 ; buildozer -v android debug
+  (el APK queda en la carpeta bin/).
+
+Notas: el progreso se guarda en el almacenamiento privado de la app. Si falla la compilacion,
+pasame el registro (log) del error y lo corrijo.

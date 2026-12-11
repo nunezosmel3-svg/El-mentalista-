@@ -1,0 +1,36 @@
+EL MENTALISTA: DERIVA FATAL - novedades (nada existente fue renombrado ni movido)
+
+Ejecutar:  pip install pygame   ->   python main.py   (desde esta carpeta)
+
+ARCHIVOS MODIFICADOS
+  main.py                         Mismas clases de siempre (AssetManager, InventorySystem, DialogueEngine,
+                                  Scene, WalkingNPC, CinematicScene, MapScene, OfficeScene, LibraryScene,
+                                  LabScene, HospitalScene, HospitalCorridorScene, HospitalInteriorScene,
+                                  HospitalRoomScene3, ResolutionScene, GameEngine) + clases nuevas.
+
+CARPETAS NUEVAS (solo contienen PNG recortados de tus hojas de sprites)
+  assets/02_aliados/lisbon/       Lisbon: caminar 4 direcciones, correr, poses
+  assets/02_aliados/medico/       Médico: caminar/correr/frente/espalda
+  assets/02_aliados/poses/        Jane, Lisbon y Cho en poses + iconos de burbuja
+  assets/02_aliados/jane_poses/   12 frames de reposo de Patrick (animación del menú)
+  assets/03_escenografia/puertas_ascensores/   puertas, ascensores, botones, mobiliario con colisión
+  assets/03_escenografia/luces_tableros/       focos, lámparas, manchas, tableros
+  assets/03_escenografia/pistas_escena/        pistas, marcadores 1-4, cintas, suelos, linterna
+
+ARCHIVO NUEVO EN EJECUCIÓN
+  savegame.json                   Se crea solo: nombre, opciones y progreso.
+
+Los iconos de interfaz (lupa, teclas [E]/[Z], ?, !, burbuja, destellos, carteles) se dibujan por código.
+
+
+=== CORRECCIONES (ronda 2) - solo se AGREGARON archivos; nada existente fue renombrado ni borrado ===
+MODIFICADO: main.py (mismas clases/funciones; clases nuevas: Escondite, UniversityScene, UniversityHallScene,
+            UniversityCourtScene, DeanOfficeScene). Bloques viejos de sotano/interrogatorio se conservan como respaldo.
+NUEVOS FONDOS (fondos/): esenario_interrogatorio_cbi.jpeg, esena_sotano.jpeg, esena_universidad.jpeg,
+            esena_universidad_pasillo.jpeg, esena_universidad_cancha.jpeg, esena_despacho_decano.png, mapa_mundo.png
+NUEVOS RETRATOS: assets/01_personajes/lisbon/lisbon_seria_pixel.png, lisbon_pensando_pixel.png, kim_cho/kim_cho_pixel.png
+            (los nombres antiguos "lisbon_seria", "lisbon_pensando", "kim_cho" siguen usandose en el codigo: AssetManager.ALIAS)
+NUEVOS SPRITES: assets/02_aliados/jane_hablar/ (Patrick hablando), assets/02_aliados/nieves/, assets/02_aliados/dr_derivada/
+SPRITES SIN FONDO: assets/04_sprites_limpios/<personaje>/ (copias PNG con transparencia; tienen prioridad sobre los JPEG)
+ESCONDITES: assets/03_escenografia/escondites/esc_<tipo>_cerrado|abierto.png
+ASCENSORES: assets/03_escenografia/puertas_ascensores/ascensor_marco_*, ascensor_display_*, ascensor_boton_*

@@ -1,0 +1,3358 @@
+import os
+import sys
+import json
+import math
+import glob
+import array
+import pygame
+from collections import deque
+
+# Asegurar que Python trabaje en la carpeta del script actual
+os.chdir(os.path.dirname(os.path.abspath(__file__)))
+
+ANCHO, ALTO = 1280, 720
+FPS = 60
+
+NOMBRE_DEFECTO = "Osmel"      # nombre del jugador si se deja vacío el campo
+TOTAL_PISTAS = 12             # pistas repartidas por todos los escenarios
+PISTAS_MINIMAS = 8            # pistas necesarias para abrir el interrogatorio
+SAVE_FILE = "savegame.json"   # archivo NUEVO: se crea solo al guardar
+ALTURA_JUGADOR = 290          # altura (px) del sprite de Patrick a escala 1.0
+ESCALA_PROPS = 1.5            # misma densidad de pixel que los sprites de personajes
+
+VELOCIDADES_TEXTO = [("Lento", 0.45), ("Normal", 1.0), ("Rápido", 2.4)]
+
+# ---------------------------------------------------------------------------
+#  DATOS DEL CASO
+# ---------------------------------------------------------------------------
+LUGARES = {
+    "oficina": "Oficina CBI",
+    "pasillo_ascensores": "Pasillo de ascensores",
+    "sala_investigacion": "Sala de investigación",
+    "archivo": "Archivo del sótano",
+    "interrogatorio": "Sala de interrogatorios",
+    "biblioteca": "Biblioteca",
+    "laboratorio": "Laboratorio",
+    "hospital": "Hospital · entrada",
+    "pasillo_hospital": "Hospital · pasillo",
+    "esena_hospital_2": "Hospital · pediatría",
+    "esena_hospital_3": "Hospital · habitación privada",
+    # --- lugares nuevos ---
+    "universidad": "Universidad",
+    "universidad_pasillo": "Universidad · pasillo",
+    "universidad_cancha": "Universidad · cancha",
+    "despacho_decano": "Despacho del Decano",
+}
+
+# Zonas del mapa -> escenas que cuentan para su contador de pistas
+ZONAS_MAPA = [
+    ("1", "Biblioteca", ["biblioteca"]),
+    ("2", "Laboratorio", ["laboratorio"]),
+    ("3", "Hospital", ["hospital", "pasillo_hospital", "esena_hospital_2", "esena_hospital_3"]),
+    ("4", "Edificio principal", ["oficina", "pasillo_ascensores", "sala_investigacion"]),
+    # --- zonas nuevas del mapa actualizado ---
+    ("6", "Universidad", ["universidad", "universidad_pasillo", "universidad_cancha"]),
+    ("7", "Sótano", ["archivo"]),
+    ("8", "Despacho del Decano", ["despacho_decano"]),
+]
+
+# Mapa actualizado (mapa_mundo.png, 1344x756): rotulo (x, y, w, h), zona del edificio y escena de destino
+MAPA_BASE = (1344, 756)
+MAPA_ZONAS = {
+    "6": dict(label=(318, 120, 206, 66), edificio=(555, 30, 235, 160), destino="universidad"),
+    "7": dict(label=(905, 90, 163, 63), edificio=(915, 155, 160, 80), destino="archivo"),
+    "3": dict(label=(910, 238, 177, 60), edificio=(895, 300, 270, 75), destino="hospital"),
+    "4": dict(label=(565, 238, 252, 50), edificio=(610, 320, 155, 95), destino="oficina"),
+    "1": dict(label=(211, 262, 190, 63), edificio=(235, 350, 155, 60), destino="biblioteca"),
+    "2": dict(label=(407, 543, 200, 64), edificio=(415, 465, 95, 100), destino="laboratorio"),
+    "8": dict(label=(910, 547, 303, 63), edificio=(820, 455, 120, 60), destino="despacho_decano"),
+}
+
+# pos = (x, y) del suelo (pies) dentro del escenario. ally = quién reacciona primero.
+CLUES = [
+    dict(id="evidencia_taza", nombre="Taza «Las matemáticas también matan»", escena="biblioteca",
+         pos=(1422, 540), icono="evidencia_taza", inv="evidencia_taza", importante=True, ally="cho",
+         jane="Una taza abandonada en la biblioteca... y huele a almendras amargas. No fue un infarto, {nombre}.",
+         reaccion="Trazas de cianuro en el borde, Jane. Dosis más que suficiente para un paro cardíaco.",
+         dato_lisbon="La taza estaba lejos del despacho del decano. Alguien la movió después del crimen.",
+         dato_cho="Cianuro en la taza. Actúa en minutos y simula un infarto."),
+    dict(id="evidencia_notas_matematicas", nombre="Cuaderno de derivadas con carita sonriente", escena="biblioteca",
+         pos=(575, 545), icono="evidencia_notas_matematicas", inv="evidencia_notas_matematicas", importante=False, ally="lisbon",
+         jane="Derivadas, límites... y una carita sonriente al margen. Alguien firma sus crímenes con humor.",
+         reaccion="Esa sonrisa me suena del caso Red John. Archívalo, {nombre}; no quiero que Jane lo pierda.",
+         dato_lisbon="La letra coincide con apuntes de la facultad de ciencias. Es alguien del campus.",
+         dato_cho="El papel tiene restos del mismo polvo que la taza: estuvieron juntos."),
+    dict(id="evidencia_tubo_ensayo", nombre="Tubo de ensayo con residuo", escena="laboratorio",
+         pos=(790, 560), icono="proc:tubo", inv=None, importante=True, ally="cho",
+         jane="Un tubo de ensayo escondido entre las cajas. Alguien preparó algo aquí.",
+         reaccion="El residuo coincide con la sustancia de la taza. Se sintetizó en este laboratorio.",
+         dato_lisbon="El registro de entradas del laboratorio tiene dos horas borradas.",
+         dato_cho="Compuesto sintetizado artesanalmente: la mano de un químico experto."),
+    dict(id="pista_hospital_informe", nombre="Informe de ingreso alterado", escena="esena_hospital_2",
+         pos=(1500, 610), icono="pista_documentos_b", inv=None, importante=True, ally="lisbon",
+         jane="El informe dice una hora de muerte, la autopsia dice otra. Alguien retocó el papel.",
+         reaccion="La hora no coincide con la autopsia. Quien alteró esto tenía acceso a los registros.",
+         dato_lisbon="Los registros del hospital se modificaron desde un terminal interno.",
+         dato_cho="La tinta del sello es más reciente que la fecha del documento."),
+    dict(id="pista_hospital_vidrio", nombre="Cristales de una ampolla rota", escena="esena_hospital_3",
+         pos=(1180, 615), icono="pista_vidrio", inv=None, importante=False, ally="cho",
+         jane="Cristales bajo la cama. Una ampolla pequeña, rota a propósito.",
+         reaccion="Mismo vidrio de laboratorio que el tubo. Alguien trajo el veneno hasta aquí.",
+         dato_lisbon="La habitación privada pertenecía al decano: venía a revisarse cada semana.",
+         dato_cho="Vidrio borosilicato de laboratorio, no de farmacia hospitalaria."),
+    dict(id="pista_oficina_sobre", nombre="Sobre sin remitente", escena="oficina",
+         pos=(640, 625), icono="pista_sobre", inv=None, importante=False, ally="lisbon",
+         jane="Un sobre sin remitente junto a la marca número 3. Dentro, solo una carita sonriente.",
+         reaccion="Entró al edificio sin que nadie lo viera, {nombre}. Voy a pedir las cámaras.",
+         dato_lisbon="Nadie del turno de noche recuerda haber recibido este sobre.",
+         dato_cho="Sin huellas en el exterior. El pegamento es de un sobre de uso universitario."),
+    dict(id="pista_pasillo_cables", nombre="Panel del ascensor manipulado", escena="pasillo_ascensores",
+         pos=(760, 530), icono="pista_cables", inv=None, importante=True, ally="cho",
+         jane="Cables cortados y empalmados con prisa. Alguien detuvo el ascensor a propósito.",
+         reaccion="El corte es limpio, de alguien que sabe de electricidad. Dejó la cabina atascada.",
+         dato_lisbon="El ascensor B estuvo bloqueado justo a la hora estimada de la muerte.",
+         dato_cho="Empalme profesional. Quien lo hizo sabía exactamente qué cable cortar."),
+    dict(id="pista_pasillo_huellas", nombre="Huellas de zapatos con yeso", escena="pasillo_ascensores",
+         pos=(1420, 640), icono="pista_huellas_a", inv=None, importante=False, ally="lisbon",
+         jane="Pisadas con polvo blanco. Salen del ascensor y se dirigen a la sala de investigación.",
+         reaccion="Talla grande, suela lisa. Es un zapato de vestir, no de agente. Tomo nota.",
+         dato_lisbon="Las pisadas van de los ascensores a la sala de investigación. No volvieron.",
+         dato_cho="Yeso de pizarra. Alguien venía de un aula con la tiza todavía en la suela."),
+    dict(id="pista_investigacion_tablero", nombre="Tablero con la red de conexiones", escena="sala_investigacion",
+         pos=(360, 650), icono="tablero_corcho_a", inv="evidencia_red_jonh", importante=True, ally="lisbon",
+         jane="Hilos rojos conectan al decano, a Red John... y a una foto tachada: el Dr. Derivada.",
+         reaccion="¿Derivada? Es un académico respetado. Jane, esto necesita pruebas, no corazonadas.",
+         dato_lisbon="El Dr. Derivada aparece en tres conexiones. Ninguna es casual.",
+         dato_cho="La foto tachada tiene tinta fresca: alguien la marcó esta misma noche."),
+    dict(id="evidencia_adn", nombre="Informe de ADN", escena="sala_investigacion",
+         pos=(1180, 650), icono="pista_documentos_a", inv="evidencia_adn", importante=True, ally="cho",
+         jane="El informe de ADN de la taza ya está en la mesa. El resultado... es muy interesante.",
+         reaccion="El ADN de la taza coincide con un empleado de la universidad. Te mando el nombre.",
+         dato_lisbon="Con este ADN ya podemos pedir una orden de interrogatorio formal.",
+         dato_cho="Perfil genético completo: el mismo en la taza y en el sobre del despacho."),
+    dict(id="pista_archivo_expediente", nombre="Expediente del decano manipulado", escena="archivo",
+         pos=(1100, 665), icono="pista_documentos_a", inv=None, importante=True, ally="lisbon",
+         jane="El expediente del decano tiene páginas sustituidas. Faltan sus informes médicos reales.",
+         reaccion="Quien lo cambió quería ocultar que el decano sospechaba de alguien. Bien visto, {nombre}.",
+         dato_lisbon="El expediente se abrió por última vez con una tarjeta de nivel 3.",
+         dato_cho="Hay huellas parciales en el borde de las hojas. Las cruzo con la base de datos."),
+    dict(id="pista_archivo_tarjeta", nombre="Tarjeta de seguridad del Dr. Derivada", escena="archivo",
+         pos=(2050, 540), icono="elementos:tarjeta_seguridad", inv="tarjeta_seguridad", importante=True, ally="cho",
+         jane="Una tarjeta de seguridad tirada tras los archivadores. El nombre grabado: Dr. Derivada.",
+         reaccion="Esta tarjeta abrió el archivo la noche del crimen. Tengo el registro exacto, Jane.",
+         dato_lisbon="Con la tarjeta sumamos acceso, motivo y oportunidad. Casi lo tenemos.",
+         dato_cho="El registro de la tarjeta marca las 23:48: la hora aproximada de la muerte."),
+]
+# --- pistas nuevas (universidad y despacho del decano); las 12 originales no se tocan ---
+CLUES.extend([
+    dict(id="pista_universidad_papelera", nombre="Pase de profesor roto", escena="universidad",
+         pos=(1225, 580), icono="pista_papel_arrugado", inv=None, importante=False, ally="lisbon",
+         jane="Un pase de acceso de profesor, partido en dos y tirado en la papelera. Alguien no quería que lo encontraran.",
+         reaccion="El pase da acceso nocturno a los laboratorios. Pediré quién lo tenía asignado, {nombre}.",
+         dato_lisbon="El pase estaba a nombre de un profesor del departamento de matemáticas.",
+         dato_cho="Partido a mano, no por desgaste. Hay restos de tiza en los bordes."),
+    dict(id="pista_universidad_pasillo_apuntes", nombre="Apuntes con la firma «D.»", escena="universidad_pasillo",
+         pos=(1850, 690), icono="pista_documentos_b", inv=None, importante=True, ally="cho",
+         jane="Dentro de un casillero, apuntes de cálculo con una «D.» y una carita sonriente al margen.",
+         reaccion="La letra y la carita coinciden con el cuaderno de la biblioteca. Mismo autor, Jane.",
+         dato_lisbon="El casillero figura vacío en el registro: alguien lo usó sin autorización.",
+         dato_cho="Tinta idéntica a la del cuaderno de derivadas. Misma pluma, mismo día."),
+    dict(id="pista_cancha_guante", nombre="Guante de látex con polvo blanco", escena="universidad_cancha",
+         pos=(1000, 560), icono="pista_sobre", inv=None, importante=False, ally="cho",
+         jane="Un guante de látex escondido en la bolsa del equipo. Huele a almendras amargas.",
+         reaccion="Restos de cianuro en el látex. Preparó la taza con estos guantes puestos.",
+         dato_lisbon="Nadie del equipo de baloncesto usa guantes de látex. No es suyo.",
+         dato_cho="El polvo blanco es yeso de pizarra mezclado con el compuesto del laboratorio."),
+    dict(id="pista_despacho_agenda", nombre="Agenda del decano", escena="despacho_decano",
+         pos=(1100, 680), icono="pista_documentos_a", inv=None, importante=True, ally="lisbon",
+         jane="La agenda del decano. La noche del crimen: «23:30, reunión con D.», subrayado dos veces.",
+         reaccion="Una cita a las 23:30, solo una inicial. Cuadra con la hora de la tarjeta, {nombre}.",
+         dato_lisbon="La reunión no figura en el calendario oficial: el decano la ocultó a propósito.",
+         dato_cho="La tinta de ese renglón es distinta: añadido después, con otra pluma."),
+    dict(id="pista_despacho_carta", nombre="Carta de amenaza sin firma", escena="despacho_decano",
+         pos=(600, 560), icono="pista_sobre", inv=None, importante=False, ally="cho",
+         jane="Entre dos libros de cálculo, una carta: «Lo que sabes te va a costar caro». Sin firma, con carita sonriente.",
+         reaccion="El papel es el mismo del sobre de la oficina. Todo apunta al mismo remitente.",
+         dato_lisbon="El decano guardó la carta una semana sin denunciarla. Tenía miedo.",
+         dato_cho="Fibras de papel universitario y un resto de tiza en el pliegue."),
+])
+TOTAL_PISTAS = len(CLUES)     # recalculado: 12 originales + las nuevas
+FILA_CUADERNO = 40 if len(CLUES) <= 12 else 29   # alto de fila del cuaderno segun el numero de pistas
+
+CLUES_POR_ID = {c["id"]: c for c in CLUES}
+
+
+def lerp(a, b, t):
+    return a + (b - a) * t
+
+
+def clamp(v, lo, hi):
+    return max(lo, min(hi, v))
+
+
+def wrap_text(font, text, max_w):
+    """Divide un texto en líneas que caben en max_w píxeles."""
+    lineas, actual = [], ""
+    for palabra in text.split():
+        prueba = (actual + " " + palabra).strip()
+        if font.size(prueba)[0] <= max_w:
+            actual = prueba
+        else:
+            if actual:
+                lineas.append(actual)
+            actual = palabra
+    if actual:
+        lineas.append(actual)
+    return lineas or [""]
+
+
+def draw_panel(screen, rect, fill=(20, 20, 30), border=(220, 190, 130), alpha=235, radius=10, width=3):
+    rect = pygame.Rect(rect)
+    s = pygame.Surface(rect.size, pygame.SRCALPHA)
+    pygame.draw.rect(s, (*fill, alpha), s.get_rect(), border_radius=radius)
+    screen.blit(s, rect.topleft)
+    if width:
+        pygame.draw.rect(screen, border, rect, width, border_radius=radius)
+
+
+def draw_text(screen, font, text, color, pos, shadow=True, center=False, right=False):
+    surf = font.render(text, True, color)
+    x, y = pos
+    if center:
+        x -= surf.get_width() // 2
+    elif right:
+        x -= surf.get_width()
+    if shadow:
+        screen.blit(font.render(text, True, (0, 0, 0)), (x + 2, y + 2))
+    screen.blit(surf, (x, y))
+    return surf.get_width()
+
+
+# ---------------------------------------------------------------------------
+#  ASSETS
+# ---------------------------------------------------------------------------
+IMG_EXT = (".png", ".jpg", ".jpeg", ".webp", ".bmp")
+
+
+class AssetManager:
+    # Carpetas donde se busca primero cada tipo de asset (las originales se conservan)
+    HINT_ROOTS = {
+        "cinematicas": ["output", "assets/output", "sprites"],
+        "portraits": [
+            "assets/01_personajes/personajes_secundarios", "01_personajes/personajes_secundarios",
+            "assets/01_personajes", "01_personajes", "assets/02_aliados/poses",
+            "sprites/asistente_sprites", "Screenshots/asistente_sprites", "fondos",
+        ],
+        "sprites": [
+            "assets/04_sprites_limpios/patrick_sprites", "assets/04_sprites_limpios/lisbon_sprites",
+            "assets/04_sprites_limpios/nieves_sprites", "assets/04_sprites_limpios/asistente_sprites",
+            "assets/04_sprites_limpios/npc_medico",
+            "sprites/patrick_sprites", "Screenshots/patrick_sprites", "sprites", "assets/sprites",
+            "Screenshots/lisbon_sprites", "Screenshots/nieves_sprites", "sprites/asistente_sprites",
+            "Screenshots/asistente_sprites", "npc_medico", "Screenshots/npc_medico",
+            "assets/02_aliados", "assets/03_escenografia",
+        ],
+        "hospital": [
+            "fondos/esena_hospital", "fondos/escena_hospital", "esena_hospital", "escena_hospital",
+            "assets/esena_hospital", "assets/escena_hospital", "assets/03_escenografia",
+        ],
+        None: [
+            "fondos", "01_personajes/personajes_secundarios", "01_personajes", "npc_medico",
+            "assets/03_escenografia", "assets/02_aliados", "elementos", "inventory",
+        ],
+    }
+    LIMPIAR = ("sprites", "portraits", "hospital")
+    # Retratos de burbuja nuevos: el nombre antiguo sigue funcionando y apunta al archivo nuevo
+    ALIAS = {"lisbon_seria": "lisbon_seria_pixel", "lisbon_pensando": "lisbon_pensando_pixel",
+             "kim_cho": "kim_cho_pixel"}
+
+    def __init__(self):
+        self.images = {}
+        self.sprites = {}
+        self.scaled_cache = {}
+        self._index = None
+
+    # --- índice de archivos (se construye una sola vez) ---
+    def _build_index(self):
+        idx = {}
+        for root, dirs, files in os.walk("."):
+            if "__pycache__" in root:
+                continue
+            for f in files:
+                if not f.lower().endswith(IMG_EXT):
+                    continue
+                p = os.path.relpath(os.path.join(root, f), ".").replace("\\", "/")
+                idx.setdefault(os.path.splitext(f)[0].lower(), []).append(p)
+                idx.setdefault(f.lower(), []).append(p)
+        for v in idx.values():
+            v.sort()
+        self._index = idx
+
+    def find_path(self, name, folder_hint=None):
+        if self._index is None:
+            self._build_index()
+        alias = self.ALIAS.get(os.path.splitext(name.lower())[0])
+        if alias and self._index.get(alias):
+            name = alias
+        if os.path.isfile(name):
+            return name
+        key = name.lower()
+        cands = self._index.get(key) or self._index.get(os.path.splitext(key)[0])
+        if not cands:
+            return None
+        for root in self.HINT_ROOTS.get(folder_hint, self.HINT_ROOTS[None]):
+            prefijo = root.strip("./").lower() + "/"
+            for p in cands:
+                if p.lower().startswith(prefijo):
+                    return p
+        return cands[0]
+
+    # --- limpieza de fondo blanco (rápida con máscaras; con respaldo al método original) ---
+    def remove_white_bg(self, surface):
+        surface = surface.convert_alpha()
+        width, height = surface.get_size()
+        try:
+            mask = pygame.mask.from_threshold(surface, (242, 242, 242, 255), (14, 14, 14, 255))
+            borde = pygame.mask.Mask((width, height))
+            for x in range(width):
+                borde.set_at((x, 0), 1)
+                borde.set_at((x, height - 1), 1)
+            for y in range(height):
+                borde.set_at((0, y), 1)
+                borde.set_at((width - 1, y), 1)
+            fondo = pygame.mask.Mask((width, height))
+            for comp in mask.connected_components():
+                if comp.overlap(borde, (0, 0)):
+                    fondo.draw(comp, (0, 0))
+            capa = fondo.to_surface(setcolor=(0, 0, 0, 0), unsetcolor=(255, 255, 255, 255))
+            surface.blit(capa, (0, 0), special_flags=pygame.BLEND_RGBA_MULT)
+            return surface
+        except Exception:
+            return self._remove_white_bg_bfs(surface)
+
+    def _remove_white_bg_bfs(self, surface):
+        width, height = surface.get_size()
+
+        def es_fondo(x, y):
+            r, g, b, a = surface.get_at((x, y))
+            if a == 0:
+                return False
+            return min(r, g, b) >= 230 and (max(r, g, b) - min(r, g, b)) <= 25
+
+        visitados = bytearray(width * height)
+        cola = deque()
+
+        def agregar(x, y):
+            idx = y * width + x
+            if not visitados[idx] and es_fondo(x, y):
+                visitados[idx] = 1
+                cola.append((x, y))
+
+        for x in range(width):
+            agregar(x, 0)
+            agregar(x, height - 1)
+        for y in range(height):
+            agregar(0, y)
+            agregar(width - 1, y)
+        while cola:
+            x, y = cola.popleft()
+            surface.set_at((x, y), (0, 0, 0, 0))
+            for dy in (-1, 0, 1):
+                for dx in (-1, 0, 1):
+                    if dx == 0 and dy == 0:
+                        continue
+                    nx, ny = x + dx, y + dy
+                    if 0 <= nx < width and 0 <= ny < height:
+                        agregar(nx, ny)
+        return surface
+
+    def _tiene_alfa(self, surf):
+        try:
+            return surf.get_at((0, 0))[3] < 250 or surf.get_at((surf.get_width() - 1, surf.get_height() - 1))[3] < 250
+        except Exception:
+            return False
+
+    def load_image(self, name, size=None, clean_bg=False, folder_hint=None, pixel=False):
+        cache_key = (name, size, clean_bg, folder_hint, pixel)
+        if cache_key in self.images:
+            return self.images[cache_key]
+        found_path = self.find_path(name, folder_hint)
+        if not found_path:
+            return None
+        try:
+            surf = pygame.image.load(found_path).convert_alpha()
+            limpiar = (clean_bg or folder_hint in self.LIMPIAR) and not self._tiene_alfa(surf)
+            escalar = pygame.transform.scale if pixel else pygame.transform.smoothscale
+            # imágenes grandes: reducir primero y limpiar después (mucho más rápido)
+            if limpiar and size and surf.get_width() * surf.get_height() > 250000:
+                surf = escalar(surf, size)
+                surf = self.remove_white_bg(surf)
+            else:
+                if limpiar:
+                    surf = self.remove_white_bg(surf)
+                if size:
+                    surf = escalar(surf, size)
+            self.images[cache_key] = surf
+            return surf
+        except Exception:
+            return None
+
+    def load_sprite(self, name, folder_hint="sprites"):
+        """Sprite original (sin escalar) recortado a su contenido. Se escala con 'nearest' al dibujar."""
+        key = (name, folder_hint)
+        if key in self.sprites:
+            return self.sprites[key]
+        path = self.find_path(name, folder_hint)
+        surf = None
+        if path:
+            try:
+                s = pygame.image.load(path).convert_alpha()
+                if not self._tiene_alfa(s):
+                    s = self.remove_white_bg(s)
+                r = s.get_bounding_rect(min_alpha=40)
+                if r.width > 4 and r.height > 4:
+                    surf = s.subsurface(r).copy()
+            except Exception:
+                surf = None
+        self.sprites[key] = surf
+        return surf
+
+    def load_sprite_fijo(self, name, folder_hint="sprites"):
+        """Sprite en lienzo fijo (sin recortar): todos los frames de un set conservan su ancla (caminar estable)."""
+        key = ("fijo", name, folder_hint)
+        if key in self.sprites:
+            return self.sprites[key]
+        path = self.find_path(name, folder_hint)
+        surf = None
+        if path:
+            try:
+                surf = pygame.image.load(path).convert_alpha()
+            except Exception:
+                surf = None
+        self.sprites[key] = surf
+        return surf
+
+    def load_portrait(self, name, size):
+        """Retrato cuadrado centrado (evita deformar imágenes anchas)."""
+        key = ("portrait", name, size)
+        if key in self.images:
+            return self.images[key]
+        base = self.load_image(name, None, folder_hint="portraits")
+        if not base:
+            return None
+        w, h = base.get_size()
+        lado = min(w, h)
+        recorte = base.subsurface(pygame.Rect((w - lado) // 2, 0, lado, lado)).copy() if w != h else base
+        surf = pygame.transform.smoothscale(recorte, size)
+        self.images[key] = surf
+        return surf
+
+    def scaled(self, src, size, flip=False):
+        key = (id(src), size, flip)
+        s = self.scaled_cache.get(key)
+        if s is None:
+            if len(self.scaled_cache) > 1500:
+                self.scaled_cache.clear()
+            s = pygame.transform.scale(src, size)
+            if flip:
+                s = pygame.transform.flip(s, True, False)
+            self.scaled_cache[key] = s
+        return s
+
+
+class SpriteSet:
+    """Frames originales agrupados por estado. Todos se dibujan con la misma escala (misma densidad de pixel)."""
+
+    def __init__(self, assets, estados, hint="sprites", ref=("idle", 0), fijo=False):
+        self.assets = assets
+        self.frames = {}
+        cargar = assets.load_sprite_fijo if fijo else assets.load_sprite
+        for estado, nombres in estados.items():
+            lst = []
+            for n in nombres:
+                s = cargar(n, hint)
+                if s:
+                    lst.append(s)
+            if lst:
+                self.frames[estado] = lst
+        ref_frames = self.frames.get(ref[0]) or next(iter(self.frames.values()), None)
+        self.ref_h = ref_frames[min(ref[1], len(ref_frames) - 1)].get_height() if ref_frames else 1
+
+    def tiene(self, estado):
+        return estado in self.frames
+
+    def draw(self, screen, estado, idx, x, y, altura, k=1.0, flip=False):
+        frames = self.frames.get(estado) or next(iter(self.frames.values()), None)
+        if not frames:
+            return pygame.Rect(x, y, 0, 0)
+        src = frames[int(idx) % len(frames)]
+        f = altura * k / self.ref_h
+        size = (max(1, int(src.get_width() * f)), max(1, int(src.get_height() * f)))
+        img = self.assets.scaled(src, size, flip)
+        rect = img.get_rect(midbottom=(int(x), int(y)))
+        screen.blit(img, rect)
+        return rect
+
+
+# ---------------------------------------------------------------------------
+#  AUDIO, GUARDADO, INVENTARIO Y DIÁLOGOS
+# ---------------------------------------------------------------------------
+class AudioManager:
+    def __init__(self):
+        self.ok = False
+        self.sfx = {}
+        self.vol_musica = 0.5
+        self.vol_sfx = 0.7
+        try:
+            pygame.mixer.init()
+            self.ok = True
+        except Exception:
+            return
+        self._crear_efectos()
+        try:
+            mp3 = glob.glob("*.mp3")
+            if mp3:
+                pygame.mixer.music.load(mp3[0])
+                pygame.mixer.music.set_volume(self.vol_musica)
+                pygame.mixer.music.play(-1)
+        except Exception:
+            pass
+
+    def _tono(self, notas):
+        info = pygame.mixer.get_init()
+        if not info or info[1] != -16:
+            return None
+        freq, _, canales = info
+        datos = array.array("h")
+        for f, ms in notas:
+            n = int(freq * ms / 1000)
+            for i in range(n):
+                env = min(1.0, i / 200, (n - i) / 400)
+                v = int(9000 * env * math.sin(2 * math.pi * f * i / freq)) if f else 0
+                for _c in range(canales):
+                    datos.append(v)
+        return pygame.mixer.Sound(buffer=datos.tobytes())
+
+    def _crear_efectos(self):
+        try:
+            self.sfx = {
+                "pista": self._tono([(660, 90), (880, 90), (1175, 160)]),
+                "puerta": self._tono([(220, 80), (160, 140)]),
+                "error": self._tono([(180, 140), (140, 180)]),
+                "click": self._tono([(900, 40)]),
+                "ascensor": self._tono([(520, 120), (0, 60), (520, 120), (0, 60), (780, 220)]),
+                "texto": self._tono([(520, 12)]),
+            }
+        except Exception:
+            self.sfx = {}
+
+    def play(self, nombre):
+        s = self.sfx.get(nombre)
+        if self.ok and s:
+            s.set_volume(self.vol_sfx)
+            s.play()
+
+    def set_volumes(self, musica, sfx):
+        self.vol_musica, self.vol_sfx = musica, sfx
+        if self.ok:
+            try:
+                pygame.mixer.music.set_volume(musica)
+            except Exception:
+                pass
+
+
+class SaveSystem:
+    """Guarda nombre, opciones y progreso en savegame.json (archivo nuevo, junto a main.py)."""
+    POR_DEFECTO = {
+        "nombre": NOMBRE_DEFECTO,
+        "opciones": {"musica": 0.5, "sfx": 0.7, "velocidad_texto": 1, "pantalla_completa": False},
+        "progreso": {"partida": False, "pistas": [], "escena": "oficina", "caso_resuelto": False, "tutorial": False},
+    }
+
+    def __init__(self, path=SAVE_FILE):
+        self.path = path
+
+    def load(self):
+        data = json.loads(json.dumps(self.POR_DEFECTO))
+        try:
+            with open(self.path, "r", encoding="utf-8") as f:
+                leido = json.load(f)
+            data["nombre"] = str(leido.get("nombre", data["nombre"]))
+            data["opciones"].update(leido.get("opciones", {}))
+            data["progreso"].update(leido.get("progreso", {}))
+        except Exception:
+            pass
+        return data
+
+    def save(self, data):
+        try:
+            with open(self.path, "w", encoding="utf-8") as f:
+                json.dump(data, f, ensure_ascii=False, indent=2)
+        except Exception:
+            pass
+
+
+class InventorySystem:
+    def __init__(self):
+        self.items = []
+
+    def add_item(self, item_key):
+        if item_key not in self.items:
+            self.items.append(item_key)
+            return True
+        return False
+
+    def has_item(self, item_key):
+        return item_key in self.items
+
+    def count(self):
+        return len(self.items)
+
+    def clear(self):
+        self.items = []
+
+
+class DialogueEngine:
+    def __init__(self, engine=None):
+        self.engine = engine
+        self.queue = []
+        self.current_dialogue = None
+        self.is_active = False
+        self.chars = 0.0
+        self.on_end = None
+
+    def load_sequence(self, dialogue_list, on_end=None):
+        self.queue = list(dialogue_list)
+        self.on_end = on_end
+        self.next_line()
+
+    def next_line(self):
+        if self.queue:
+            d = dict(self.queue.pop(0))
+            if self.engine:
+                d["text"] = self.engine.fmt(d["text"])
+                d["speaker"] = self.engine.fmt(d["speaker"])
+            self.current_dialogue = d
+            self.is_active = True
+            self.chars = 0.0
+        else:
+            self.current_dialogue = None
+            self.is_active = False
+            cb, self.on_end = self.on_end, None
+            if cb:
+                cb()
+
+    def update(self, velocidad=1.0):
+        if self.is_active and self.current_dialogue:
+            total = len(self.current_dialogue["text"])
+            if self.chars < total:
+                self.chars = min(total, self.chars + velocidad)
+
+    def avanzar(self):
+        if not self.is_active:
+            return
+        if self.chars < len(self.current_dialogue["text"]):
+            self.chars = len(self.current_dialogue["text"])
+        else:
+            self.next_line()
+
+    def texto_visible(self):
+        if not self.current_dialogue:
+            return ""
+        return self.current_dialogue["text"][:int(self.chars)]
+
+
+# ---------------------------------------------------------------------------
+#  ICONOS DE INTERFAZ (dibujados en código con estética pixel: lupa, teclas, ?, !, burbuja, destellos)
+# ---------------------------------------------------------------------------
+class UIIcons:
+    def __init__(self, engine):
+        self.engine = engine
+        self.cache = {}
+
+    def lupa(self, s=38):
+        k = ("lupa", s)
+        if k not in self.cache:
+            surf = pygame.Surface((s, s), pygame.SRCALPHA)
+            c = (int(s * 0.42), int(s * 0.42))
+            pygame.draw.circle(surf, (255, 255, 255, 60), c, int(s * 0.3))
+            pygame.draw.circle(surf, (40, 30, 20), c, int(s * 0.3) + 2, 5)
+            pygame.draw.circle(surf, (255, 236, 160), c, int(s * 0.3), 3)
+            pygame.draw.line(surf, (40, 30, 20), (int(s * 0.64), int(s * 0.64)), (int(s * 0.92), int(s * 0.92)), 8)
+            pygame.draw.line(surf, (190, 140, 80), (int(s * 0.64), int(s * 0.64)), (int(s * 0.92), int(s * 0.92)), 4)
+            self.cache[k] = surf
+        return self.cache[k]
+
+    def tecla(self, letra):
+        k = ("tecla", letra)
+        if k not in self.cache:
+            w = max(34, 20 + 12 * len(letra))
+            surf = pygame.Surface((w, 38), pygame.SRCALPHA)
+            pygame.draw.rect(surf, (90, 90, 85), (0, 5, w, 33), border_radius=6)
+            pygame.draw.rect(surf, (238, 238, 228), (0, 0, w, 32), border_radius=6)
+            pygame.draw.rect(surf, (40, 40, 40), (0, 0, w, 32), 2, border_radius=6)
+            t = self.engine.font_med.render(letra, True, (30, 30, 30))
+            surf.blit(t, (w // 2 - t.get_width() // 2, 16 - t.get_height() // 2))
+            self.cache[k] = surf
+        return self.cache[k]
+
+    def signo(self, ch, color):
+        k = ("signo", ch, color)
+        if k not in self.cache:
+            surf = pygame.Surface((38, 46), pygame.SRCALPHA)
+            pygame.draw.rect(surf, (250, 250, 240), (0, 0, 38, 34), border_radius=8)
+            pygame.draw.polygon(surf, (250, 250, 240), [(10, 32), (20, 32), (12, 45)])
+            pygame.draw.rect(surf, (30, 30, 40), (0, 0, 38, 34), 2, border_radius=8)
+            t = self.engine.font_big.render(ch, True, color)
+            surf.blit(t, (19 - t.get_width() // 2, 17 - t.get_height() // 2))
+            self.cache[k] = surf
+        return self.cache[k]
+
+    def burbuja(self):
+        k = "burbuja"
+        if k not in self.cache:
+            surf = pygame.Surface((46, 46), pygame.SRCALPHA)
+            pygame.draw.rect(surf, (250, 250, 240), (0, 0, 46, 34), border_radius=10)
+            pygame.draw.polygon(surf, (250, 250, 240), [(12, 32), (24, 32), (14, 45)])
+            pygame.draw.rect(surf, (30, 30, 40), (0, 0, 46, 34), 2, border_radius=10)
+            for i in range(3):
+                pygame.draw.circle(surf, (50, 50, 60), (12 + i * 11, 17), 3)
+            self.cache[k] = surf
+        return self.cache[k]
+
+    def candado(self):
+        k = "candado"
+        if k not in self.cache:
+            surf = pygame.Surface((30, 36), pygame.SRCALPHA)
+            pygame.draw.rect(surf, (200, 200, 205), (6, 2, 18, 18), 4, border_radius=8)
+            pygame.draw.rect(surf, (230, 190, 70), (2, 15, 26, 20), border_radius=4)
+            pygame.draw.rect(surf, (60, 40, 10), (2, 15, 26, 20), 2, border_radius=4)
+            pygame.draw.circle(surf, (60, 40, 10), (15, 25), 3)
+            self.cache[k] = surf
+        return self.cache[k]
+
+    def cartel(self, texto, ancho=None, color=(30, 60, 90)):
+        k = ("cartel", texto, ancho, color)
+        if k not in self.cache:
+            fuente = self.engine.font_med
+            tw = fuente.size(texto)[0]
+            w = ancho or tw + 36
+            surf = pygame.Surface((w, 40), pygame.SRCALPHA)
+            pygame.draw.rect(surf, (15, 15, 20), (0, 0, w, 40), border_radius=5)
+            pygame.draw.rect(surf, color, (3, 3, w - 6, 34), border_radius=4)
+            pygame.draw.rect(surf, (225, 225, 215), (0, 0, w, 40), 2, border_radius=5)
+            t = fuente.render(texto, True, (245, 245, 235))
+            surf.blit(t, (w // 2 - t.get_width() // 2, 20 - t.get_height() // 2))
+            self.cache[k] = surf
+        return self.cache[k]
+
+    def destello(self, screen, x, y, t, tam=14):
+        r = tam * (0.55 + 0.45 * math.sin(t * 0.12))
+        p = [(x, y - r), (x + r * 0.28, y - r * 0.28), (x + r, y), (x + r * 0.28, y + r * 0.28),
+             (x, y + r), (x - r * 0.28, y + r * 0.28), (x - r, y), (x - r * 0.28, y - r * 0.28)]
+        pygame.draw.polygon(screen, (255, 244, 170), p)
+        pygame.draw.polygon(screen, (255, 255, 255), [(x, y - r * 0.5), (x + r * 0.5, y), (x, y + r * 0.5), (x - r * 0.5, y)])
+
+    def icono_pista(self, nombre, altura):
+        """Sprite de una pista: archivo del proyecto o dibujo propio (prefijo 'proc:')."""
+        k = ("pista", nombre, altura)
+        if k in self.cache:
+            return self.cache[k]
+        a = self.engine.assets
+        surf = None
+        if nombre == "proc:tubo":
+            surf = pygame.Surface((26, 56), pygame.SRCALPHA)
+            pygame.draw.rect(surf, (220, 235, 245, 170), (6, 0, 14, 44), border_radius=3)
+            pygame.draw.rect(surf, (90, 200, 120), (7, 20, 12, 24), border_bottom_left_radius=6, border_bottom_right_radius=6)
+            pygame.draw.circle(surf, (90, 200, 120), (13, 44), 6)
+            pygame.draw.rect(surf, (30, 40, 50), (4, 0, 18, 6), border_radius=2)
+            pygame.draw.rect(surf, (255, 255, 255), (8, 8, 2, 28))
+        elif nombre.startswith("elementos:"):
+            surf = a.load_sprite(nombre.split(":", 1)[1], None)
+        else:
+            surf = a.load_sprite(nombre, "sprites") or a.load_sprite(nombre, None)
+        if surf is None:
+            surf = pygame.Surface((30, 30), pygame.SRCALPHA)
+            pygame.draw.rect(surf, (230, 210, 120), (0, 0, 30, 30), border_radius=4)
+        f = altura / surf.get_height()
+        out = pygame.transform.scale(surf, (max(1, int(surf.get_width() * f)), altura))
+        self.cache[k] = out
+        return out
+
+
+# ---------------------------------------------------------------------------
+#  ESCENA BASE Y ELEMENTOS DE ESCENARIO
+# ---------------------------------------------------------------------------
+class Scene:
+    permite_hud = False   # True en escenarios explorables (muestra HUD y cuaderno)
+
+    def __init__(self, engine):
+        self.engine = engine
+        self.icono_mapa = self.engine.assets.load_image("icono_mapa", (45, 45), clean_bg=True)
+        self.rect_icono_mapa = pygame.Rect(20, ALTO - 65, 45, 45)
+
+    def draw_map_icon(self, screen):
+        if self.icono_mapa:
+            pygame.draw.rect(screen, (20, 20, 30), self.rect_icono_mapa, border_radius=6)
+            pygame.draw.rect(screen, (220, 190, 130), self.rect_icono_mapa, 2, border_radius=6)
+            screen.blit(self.icono_mapa, self.rect_icono_mapa.topleft)
+
+    def check_map_click(self, event):
+        if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            if self.rect_icono_mapa.collidepoint(event.pos):
+                self.engine.change_scene("mapa")
+                return True
+        return False
+
+    def on_enter(self):
+        pass
+
+    def handle_input(self, event):
+        pass
+
+    def update(self):
+        pass
+
+    def render(self, screen):
+        pass
+
+
+class Prop:
+    """Objeto de escenografía (puertas, mobiliario...). Si bloquea, genera una colisión en el suelo."""
+
+    def __init__(self, engine, nombre, x, y, k=ESCALA_PROPS, altura=None, flip=False):
+        src = engine.assets.load_sprite(nombre, "sprites")
+        self.x, self.y = x, y
+        self.img = None
+        if src:
+            f = (altura / src.get_height()) if altura else k
+            size = (max(1, int(src.get_width() * f)), max(1, int(src.get_height() * f)))
+            img = pygame.transform.scale(src, size)
+            self.img = pygame.transform.flip(img, True, False) if flip else img
+        self.surf = None
+
+    def set_surface(self, surf):
+        self.img = surf
+
+    @property
+    def ancho(self):
+        return self.img.get_width() if self.img else 0
+
+    def draw(self, screen, cam):
+        if self.img:
+            screen.blit(self.img, (self.x - self.img.get_width() // 2 - cam, self.y - self.img.get_height()))
+
+
+class ClueSpot:
+    def __init__(self, engine, data):
+        self.data = data
+        self.id = data["id"]
+        self.x, self.y = data["pos"]
+        self.img = engine.icons.icono_pista(data["icono"], 52)
+        self.oculta = False     # True: la pista esta dentro de un escondite y no se dibuja
+        self.sutil = False      # True: sin destellos ni signos; solo se ve al acercarse
+
+    @property
+    def rect(self):
+        return self.img.get_rect(midbottom=(self.x, self.y))
+
+
+class Portal:
+    def __init__(self, zona, destino, etiqueta, spawn=None, bloqueo=None, banner=None, sfx="puerta",
+                 img=None, img_abierta=None, img_pos=None, flecha=True, flecha_dir=None):
+        self.zona = pygame.Rect(zona)
+        self.destino = destino
+        self.etiqueta = etiqueta
+        self.spawn = spawn
+        self.bloqueo = bloqueo      # función(scene) -> texto si está bloqueado, o None
+        self.banner = banner
+        self.sfx = sfx
+        self.img = img
+        self.img_abierta = img_abierta
+        self.img_pos = img_pos      # (x centro, y base)
+        self.flecha = flecha
+        self.flecha_dir = flecha_dir   # "arriba", "izq", "der" o None (comportamiento original)
+
+
+class Escondite:
+    """Lugar donde puede (o no) haber una pista: papelera, cajon, armario... o una zona del propio fondo.
+    Con sprite usa los pares esc_<tipo>_cerrado / esc_<tipo>_abierto (assets/03_escenografia/escondites)."""
+
+    def __init__(self, engine, nombre, zona, sprite=None, x=0, y=0, altura=None, clue=None, vacio=None, area=None):
+        self.engine = engine
+        self.nombre = nombre
+        self.zona = pygame.Rect(zona)
+        self.clue = clue
+        self.vacio = vacio or "Nada de interés. Sigamos buscando."
+        self.x, self.y = x, y
+        self.img_c = self.img_a = None
+        self.revisado = False
+        if sprite:
+            cerrado = engine.assets.load_sprite(f"esc_{sprite}_cerrado", "sprites")
+            abierto = engine.assets.load_sprite(f"esc_{sprite}_abierto", "sprites")
+            if cerrado:
+                f = (altura or cerrado.get_height()) / cerrado.get_height()
+                tam = lambda im: (max(1, int(im.get_width() * f)), max(1, int(im.get_height() * f)))
+                self.img_c = pygame.transform.scale(cerrado, tam(cerrado))
+                self.img_a = pygame.transform.scale(abierto, tam(abierto)) if abierto else self.img_c
+                self.zona = pygame.Rect(x - self.img_c.get_width() // 2 - 10, y - 24, self.img_c.get_width() + 20, 44)
+                area = self.img_c.get_rect(midbottom=(x, y)).inflate(20, 20)
+        self.area = pygame.Rect(area) if area else pygame.Rect(self.zona.x, self.zona.y - 140, self.zona.w, self.zona.h + 140)
+
+    @property
+    def ancho(self):
+        return self.img_c.get_width() if self.img_c else 0
+
+    def draw(self, screen, cam):
+        if not self.img_c:
+            return
+        abierto = bool(self.clue) and self.engine.inventory.has_item(self.clue)
+        img = self.img_a if abierto else self.img_c
+        screen.blit(img, (self.x - img.get_width() // 2 - cam, self.y - img.get_height()))
+
+
+class Accion:
+    """Zona interactiva con una función propia (por ejemplo, acusar en la mesa)."""
+
+    def __init__(self, zona, etiqueta, fn):
+        self.zona = pygame.Rect(zona)
+        self.etiqueta = etiqueta
+        self.fn = fn
+
+
+class Luz:
+    def __init__(self, engine, nombre, x, y, ancho, alpha=120, parpadeo=False):
+        src = engine.assets.load_sprite(nombre, "sprites")
+        self.x, self.y, self.alpha, self.parpadeo = x, y, alpha, parpadeo
+        self.img = None
+        if src:
+            f = ancho / src.get_width()
+            self.img = pygame.transform.scale(src, (int(ancho), int(src.get_height() * f)))
+
+    def draw(self, screen, cam, t):
+        if not self.img:
+            return
+        a = self.alpha if not self.parpadeo else int(self.alpha * (0.85 + 0.15 * math.sin(t * 0.07)))
+        self.img.set_alpha(a)
+        screen.blit(self.img, (self.x - self.img.get_width() // 2 - cam, self.y))
+
+
+class WalkingNPC:
+    """Aliado o NPC. Puede patrullar entre x_min y x_max o quedarse quieto con una pose."""
+
+    def __init__(self, engine, name, sprites, x_min, x_max, y, lines=None, target_h=ALTURA_JUGADOR,
+                 portrait="secundario_asistente", pose="idle", rol=None, speed=1.0):
+        self.engine = engine
+        self.name = name
+        self.sprites = sprites
+        self.x = float(x_min)
+        self.x_min = float(x_min)
+        self.x_max = float(x_max)
+        self.y = float(y)
+        self.speed = speed
+        self.moving_left = False
+        self.lines = list(lines or [])
+        self.line_index = 0
+        self.talk_count = 0
+        self.target_h = target_h
+        self.portrait = portrait
+        self.pose = pose
+        self.rol = rol                # "lisbon", "cho" o None (NPC con líneas fijas)
+        self.anim_tick = 0
+        self.pausa = 0
+        self.visto_pistas = 0
+        self.altura_dibujada = target_h
+        self.frame_ticks = 9          # ticks por frame al caminar (se ajusta a la velocidad para que no "patine")
+
+    @property
+    def patrulla(self):
+        return self.x_max > self.x_min
+
+    @property
+    def foot_rect(self):
+        return pygame.Rect(int(self.x) - 26, int(self.y) - 12, 52, 14)
+
+    def update(self, scene, bloqueado=False):
+        self.anim_tick += 1
+        if self.pausa > 0:
+            self.pausa -= 1
+            return
+        if bloqueado or not self.patrulla:
+            return
+        paso = self.speed
+        nx = self.x - paso if self.moving_left else self.x + paso
+        if nx <= self.x_min:
+            nx, self.moving_left = self.x_min, False
+        elif nx >= self.x_max:
+            nx, self.moving_left = self.x_max, True
+        # no atraviesa al jugador
+        prueba = pygame.Rect(int(nx) - 26, int(self.y) - 12, 52, 14)
+        if prueba.colliderect(pygame.Rect(int(scene.player_x) - 26, int(scene.player_y) - 12, 52, 14)):
+            self.moving_left = not self.moving_left
+            return
+        self.x = nx
+
+    def tiene_novedad(self):
+        n = self.engine.inventory.count()
+        return self.rol is not None and n > self.visto_pistas
+
+    def draw(self, screen, cam, scene):
+        k = scene.persp(self.y)
+        moviendo = self.patrulla and self.pausa == 0 and not self.engine.bloqueado()
+        if moviendo:
+            estado = "izq" if self.moving_left else "der"
+            flip = False
+            if not self.sprites.tiene(estado):
+                estado, flip = "der", self.moving_left
+            idx = self.anim_tick // self.frame_ticks
+        else:
+            estado, flip, idx = self.pose, False, self.anim_tick // 40
+        dlg = self.engine.dialogue
+        if dlg.is_active and dlg.current_dialogue and dlg.current_dialogue.get("speaker", "") == self.name \
+                and self.sprites.tiene("habla"):
+            estado = "burla" if (self.talk_count % 2 == 0 and self.sprites.tiene("burla")) else "habla"
+            flip, idx = False, self.anim_tick // 8
+        scene.draw_shadow(screen, self.x - cam, self.y, k)
+        rect = self.sprites.draw(screen, estado, idx, self.x - cam, self.y, self.target_h, k, flip)
+        self.altura_dibujada = rect.height
+
+    def interact(self, player_rect):
+        """Compatibilidad con el prototipo: devuelve la siguiente línea si el jugador está cerca."""
+        if player_rect.inflate(160, 100).colliderect(self.foot_rect):
+            text = self.lines[self.line_index % len(self.lines)]
+            self.line_index += 1
+            return text
+        return None
+
+
+def crear_fondo_ajustado(engine, nombre, stretch=1.0, espejo=1, alternos=None):
+    """Escala el fondo a la altura de pantalla; stretch ensancha y espejo repite en espejo (escenarios más amplios)."""
+    raw = engine.assets.load_image(nombre, None)
+    if not raw:
+        for alt in (alternos or []):
+            raw = engine.assets.load_image(alt, None)
+            if raw:
+                break
+    if not raw:
+        return None, ANCHO * 2
+    rw, rh = raw.get_size()
+    w = int(rw * (ALTO / rh) * stretch)
+    base = pygame.transform.smoothscale(raw, (w, ALTO))
+    if espejo <= 1:
+        return base, w
+    total = pygame.Surface((w * espejo, ALTO))
+    for i in range(espejo):
+        total.blit(base if i % 2 == 0 else pygame.transform.flip(base, True, False), (i * w, 0))
+    return total, w * espejo
+
+
+class ExplorableScene(Scene):
+    """Escenario amplio con cámara suave, suelo transitable en 2.5D, colisiones, pistas, aliados y portales."""
+    permite_hud = True
+    PADRE = "oficina"
+
+    def __init__(self, engine, clave, bg=None, world_w=ANCHO * 2, floor=(440, 705), margen=(50, 50), smin=0.8):
+        super().__init__(engine)
+        self.clave = clave
+        self.bg = bg
+        self.world_w = self.world_width = world_w
+        self.floor_top, self.floor_bottom = floor
+        self.x_min = margen[0]
+        self.x_max = world_w - margen[1]
+        self.smin = smin
+        self.spawn_default = (160, self.floor_bottom - 50)
+        self.player_x, self.player_y = float(self.spawn_default[0]), float(self.spawn_default[1])
+        self.player_dir = "frente"
+        self.player_anim = 0.0
+        self.player_moving = False
+        self.player_running = False
+        self.cam_x = 0.0
+        self.t = 0
+        self.props, self.obstacles, self.luces = [], [], []
+        self.npcs, self.portales, self.acciones, self.decor = [], [], [], []
+        self.escondites = []
+        self.pistas = [ClueSpot(engine, c) for c in CLUES if c["escena"] == clave]
+        self.focus = None
+        self.prompt = ""
+        self._sombras = {}
+        self.build()
+
+    # --- construcción (cada escena la redefine) ---
+    def build(self):
+        pass
+
+    def add_prop(self, nombre, x, y, k=ESCALA_PROPS, altura=None, bloquea=True, flip=False, decor=False):
+        p = Prop(self.engine, nombre, x, y, k, altura, flip)
+        if p.img is None:
+            return p
+        (self.decor if decor else self.props).append(p)
+        if bloquea:
+            w = int(p.ancho * 0.85)
+            self.obstacles.append(pygame.Rect(int(x - w / 2), int(y - 16), w, 20))
+        return p
+
+    def add_cartel(self, texto, x, y, ancho=None, color=(30, 60, 90)):
+        p = Prop(self.engine, "", x, y)
+        p.set_surface(self.engine.icons.cartel(texto, ancho, color))
+        self.decor.append(p)
+        return p
+
+    def add_portal(self, zona, destino, etiqueta, **kw):
+        p = Portal(zona, destino, etiqueta, **kw)
+        self.portales.append(p)
+        return p
+
+    def add_accion(self, zona, etiqueta, fn):
+        a = Accion(zona, etiqueta, fn)
+        self.acciones.append(a)
+        return a
+
+    def add_npc(self, npc):
+        self.npcs.append(npc)
+        return npc
+
+    def add_luz(self, nombre, x, y, ancho, alpha=120, parpadeo=False):
+        self.luces.append(Luz(self.engine, nombre, x, y, ancho, alpha, parpadeo))
+
+    # --- escondites ---
+    def add_escondite(self, e):
+        self.escondites.append(e)
+        if e.clue:
+            for c in self.pistas:
+                if c.id == e.clue:
+                    c.oculta = True
+        return e
+
+    def add_hot(self, nombre, zona, clue=None, vacio=None, area=None):
+        """Zona del fondo que se puede registrar (sin sprite)."""
+        return self.add_escondite(Escondite(self.engine, nombre, zona, clue=clue, vacio=vacio, area=area))
+
+    def add_cont(self, tipo, x, y, altura, nombre, clue=None, vacio=None, bloquea=True):
+        """Contenedor con sprite (papelera, caja, armario...) colocado en el suelo."""
+        e = self.add_escondite(Escondite(self.engine, nombre, (x - 40, y - 24, 80, 44), sprite=tipo, x=x, y=y,
+                                         altura=altura, clue=clue, vacio=vacio))
+        if e.img_c is None:
+            return e
+        if bloquea:
+            w = int(e.ancho * 0.8)
+            self.obstacles.append(pygame.Rect(int(x - w / 2), int(y - 14), w, 18))
+        return e
+
+    def marcar_sutil(self, clue_id):
+        for c in self.pistas:
+            if c.id == clue_id:
+                c.sutil = True
+
+    def add_ascensor(self, x, base, destino, etiqueta, spawn, banner, sfx="ascensor", k=1.2):
+        """Ascensor integrado en la pared: solo marco de acero + display + botonera (sin el parche de pared del sprite)."""
+        e = self.engine
+        mc = Prop(e, "ascensor_marco_cerrado", 0, 0, k).img
+        ma = Prop(e, "ascensor_marco_abierto", 0, 0, k).img
+        if mc is None:       # respaldo: sprites originales
+            mc = Prop(e, "ascensor_cerrado", 0, 0, k).img
+            ma = Prop(e, "ascensor_abierto", 0, 0, k).img
+        else:
+            dsp = Prop(e, "ascensor_display_cerrado", 0, 0, k).img
+            btn = Prop(e, "ascensor_boton_cerrado", 0, 0, k).img
+            if dsp:
+                d = Prop(e, "", x, base - mc.get_height() - 8)
+                d.set_surface(dsp)
+                self.decor.append(d)
+            if btn:
+                b = Prop(e, "", x + mc.get_width() // 2 + btn.get_width() // 2 + 10, base - int(mc.get_height() * 0.38))
+                b.set_surface(btn)
+                self.decor.append(b)
+        return self.add_portal((x - 100, base, 200, 255), destino, etiqueta, spawn=spawn, banner=banner, sfx=sfx,
+                               img=mc, img_abierta=ma or mc, img_pos=(x, base))
+
+    # --- utilidades ---
+    def persp(self, y):
+        t = clamp((y - self.floor_top) / max(1, self.floor_bottom - self.floor_top), 0.0, 1.0)
+        return self.smin + (1.0 - self.smin) * t
+
+    def draw_shadow(self, screen, x, y, k):
+        w, h = int(78 * k), int(18 * k)
+        s = self._sombras.get(w)
+        if s is None:
+            s = pygame.Surface((w, h), pygame.SRCALPHA)
+            pygame.draw.ellipse(s, (0, 0, 0, 85), s.get_rect())
+            self._sombras[w] = s
+        screen.blit(s, (int(x - w / 2), int(y - h / 2)))
+
+    def foot_rect(self, x, y):
+        return pygame.Rect(int(x) - 26, int(y) - 12, 52, 14)
+
+    def puede_pisar(self, x, y):
+        if x < self.x_min or x > self.x_max or y < self.floor_top or y > self.floor_bottom:
+            return False
+        r = self.foot_rect(x, y)
+        if r.collidelist(self.obstacles) != -1:
+            return False
+        for n in self.npcs:
+            if r.colliderect(n.foot_rect):
+                return False
+        return True
+
+    def pos_inicial(self, spawn):
+        if spawn == "mantener":
+            return (self.player_x, self.player_y)
+        if spawn == "fin":
+            return (self.world_w - 260, self.floor_bottom - 50)
+        if spawn == "inicio" or spawn is None:
+            return self.spawn_default
+        return spawn
+
+    def on_enter(self):
+        spawn = self.engine.take_spawn()
+        x, y = self.pos_inicial(spawn)
+        self.player_x, self.player_y = float(x), float(y)
+        # si el punto cae dentro de un obstáculo, desplazarlo
+        for _ in range(40):
+            if self.puede_pisar(self.player_x, self.player_y):
+                break
+            self.player_y = min(self.floor_bottom, self.player_y + 12)
+            self.player_x += 8
+        self.cam_x = clamp(self.player_x - ANCHO / 2, 0, max(0, self.world_w - ANCHO))
+        self.player_moving = False
+        if spawn == "mantener":      # volver de opciones/ayuda: no repetir diálogos de entrada
+            return
+        self.engine.visitar(self.clave)
+        self.al_entrar()
+
+    def al_entrar(self):
+        pass
+
+    # --- bucle ---
+    def update(self):
+        self.t += 1
+        bloqueado = self.engine.bloqueado()
+        self.player_moving = False
+        if not bloqueado:
+            self._mover_jugador()
+        for n in self.npcs:
+            n.update(self, bloqueado)
+        objetivo = clamp(self.player_x - ANCHO / 2, 0, max(0, self.world_w - ANCHO))
+        self.cam_x += (objetivo - self.cam_x) * 0.12
+        self.focus = None if bloqueado else self._buscar_foco()
+
+    def _mover_jugador(self):
+        keys = pygame.key.get_pressed()
+        dx = (keys[pygame.K_RIGHT] or keys[pygame.K_d]) - (keys[pygame.K_LEFT] or keys[pygame.K_a])
+        dy = (keys[pygame.K_DOWN] or keys[pygame.K_s]) - (keys[pygame.K_UP] or keys[pygame.K_w])
+        self.player_running = bool(keys[pygame.K_LSHIFT] or keys[pygame.K_RSHIFT] or self.engine.touch_run)
+        if not dx and not dy and self.engine.touch:
+            dx, dy = self.engine.touch_dir
+        if not dx and not dy:
+            return
+        vel = 4.0 * (1.8 if self.player_running else 1.0)
+        n = math.hypot(dx, dy)
+        vx, vy = dx / n * vel, dy / n * vel * 0.75
+        if dx > 0:
+            self.player_dir = "der"
+        elif dx < 0:
+            self.player_dir = "izq"
+        elif dy > 0:
+            self.player_dir = "frente"
+        else:
+            self.player_dir = "espalda"
+        nx = self.player_x + vx
+        if self.puede_pisar(nx, self.player_y):
+            self.player_x = nx
+            self.player_moving = True
+        ny = self.player_y + vy
+        if self.puede_pisar(self.player_x, ny):
+            self.player_y = ny
+            self.player_moving = True
+        if self.player_moving:
+            self.player_anim += 0.30 if self.player_running else 0.17
+
+    def _buscar_foco(self):
+        px, py = self.player_x, self.player_y
+        mejor = None
+        for s in self.escondites:
+            if s.revisado or (s.clue and self.engine.inventory.has_item(s.clue)):
+                continue
+            if s.zona.inflate(70, 30).collidepoint(px, py):
+                d = abs(s.zona.centerx - px) + abs(s.zona.centery - py) * 0.6
+                cand = (30 + d * 0.1, "escondite", s)
+                mejor = cand if not mejor or cand[0] < mejor[0] else mejor
+        for c in self.pistas:
+            if c.oculta or self.engine.inventory.has_item(c.id):
+                continue
+            dx, dy = abs(c.x - px), abs(c.y - py)
+            if dx < 100 and dy < 85:
+                cand = (dx + dy * 0.6, "pista", c)
+                mejor = cand if not mejor or cand[0] < mejor[0] else mejor
+        for n in self.npcs:
+            dx, dy = abs(n.x - px), abs(n.y - py)
+            if dx < 135 and dy < 85 and (n.lines or n.rol):
+                cand = (dx + dy * 0.6, "npc", n)
+                mejor = cand if not mejor or cand[0] < mejor[0] else mejor
+        for p in list(self.portales) + list(self.acciones):
+            if p.zona.inflate(70, 30).collidepoint(px, py):
+                cand = (60, "portal" if isinstance(p, Portal) else "accion", p)
+                mejor = cand if not mejor or cand[0] < mejor[0] else mejor
+        return (mejor[1], mejor[2]) if mejor else None
+
+    # --- entrada ---
+    def atajos(self, key):
+        pass
+
+    def volver(self):
+        self.engine.change_scene(self.PADRE, spawn=self.spawn_al_volver())
+
+    def spawn_al_volver(self):
+        return None
+
+    def handle_input(self, event):
+        if self.check_map_click(event):
+            return
+        if event.type == pygame.KEYDOWN:
+            if event.key == pygame.K_e:
+                self.interactuar()
+            elif event.key == pygame.K_m:
+                self.engine.change_scene("mapa")
+            elif event.key == pygame.K_o:
+                self.volver()
+            else:
+                self.atajos(event.key)
+        elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            mundo = (event.pos[0] + int(self.cam_x), event.pos[1])
+            for s in self.escondites:
+                if not s.revisado and not (s.clue and self.engine.inventory.has_item(s.clue)) and s.area.collidepoint(mundo):
+                    if self.focus and self.focus[1] is s:
+                        self.registrar(s)
+                    else:
+                        self.engine.toast("Acércate más", "Camina hasta allí y pulsa [E] para registrar")
+                    return
+            for c in self.pistas:
+                if c.oculta:
+                    continue
+                if not self.engine.inventory.has_item(c.id) and c.rect.inflate(30, 30).collidepoint(mundo):
+                    if self.focus and self.focus[1] is c:
+                        self.inspeccionar(c)
+                    else:
+                        self.engine.toast("Acércate más a la pista", "Camina hasta ella y pulsa [E]")
+                    return
+
+    def interactuar(self):
+        if not self.focus:
+            return
+        tipo, obj = self.focus
+        if tipo == "pista":
+            self.inspeccionar(obj)
+        elif tipo == "npc":
+            self.hablar(obj)
+        elif tipo == "portal":
+            self.usar_portal(obj)
+        elif tipo == "accion":
+            obj.fn()
+        elif tipo == "escondite":
+            self.registrar(obj)
+
+    def registrar(self, s):
+        """Registrar un escondite: si guarda una pista se recoge; si no, Jane lo descarta."""
+        s.revisado = True
+        self.engine.sfx("click")
+        if s.clue:
+            for c in self.pistas:
+                if c.id == s.clue:
+                    self.inspeccionar(c)
+                    return
+        self.engine.dialogue.load_sequence([{"speaker": "Patrick Jane", "text": s.vacio, "avatar": "patrick_jane"}])
+
+    def hablar(self, npc):
+        npc.pausa = 240
+        dialogo = self.engine.dialogo_npc(npc)
+        npc.talk_count += 1
+        npc.visto_pistas = self.engine.inventory.count()
+        self.engine.dialogue.load_sequence(dialogo)
+
+    def usar_portal(self, p):
+        if p.bloqueo:
+            msg = p.bloqueo(self)
+            if msg:
+                self.engine.sfx("error")
+                self.engine.dialogue.load_sequence(msg if isinstance(msg, list) else
+                                                   [{"speaker": "Teresa Lisbon", "text": msg, "avatar": "lisbon_seria"}])
+                return
+        self.engine.sfx(p.sfx)
+        self.engine.change_scene(p.destino, spawn=p.spawn, banner=p.banner)
+
+    def inspeccionar(self, c):
+        d = c.data
+        if not self.engine.inventory.add_item(c.id):
+            return
+        self.engine.sfx("pista")
+        n = self.engine.inventory.count()
+        self.engine.toast("Nueva pista: " + d["nombre"], f"Pistas {n}/{TOTAL_PISTAS}")
+        seq = [{"speaker": "Patrick Jane", "text": d["jane"], "avatar": "patrick_jane"}]
+        seq.append(self.engine.reaccion_aliado(d, self))
+        if n == PISTAS_MINIMAS:
+            seq.append({"speaker": "Teresa Lisbon", "text": "{nombre}, con esto ya podemos presionar al sospechoso. "
+                        "La sala de interrogatorios está abierta; hazlo cuando estés listo.", "avatar": "lisbon_seria"})
+        elif n == TOTAL_PISTAS:
+            seq.append({"speaker": "Patrick Jane", "text": f"Las {TOTAL_PISTAS} pistas. No falta ninguna pieza. Hora de cerrar el caso.",
+                        "avatar": "patrick_picaro"})
+        self.engine.dialogue.load_sequence(seq)
+        self.engine.guardar()
+
+    # --- dibujo ---
+    def _estado_jugador(self):
+        d = self.player_dir
+        if self.player_moving:
+            if d in ("der", "izq"):
+                return ("correr" if self.player_running else "der"), d == "izq"
+            return ("frente" if d == "frente" else "espalda"), False
+        return {"frente": "idle", "espalda": "idle_espalda", "der": "idle_lado", "izq": "idle_lado"}[d], d == "izq"
+
+    def dibujar_jugador(self, screen, cam):
+        estado, flip = self._estado_jugador()
+        k = self.persp(self.player_y)
+        self.draw_shadow(screen, self.player_x - cam, self.player_y, k)
+        dlg = self.engine.dialogue
+        if (dlg.is_active and dlg.current_dialogue and not self.player_moving
+                and dlg.current_dialogue.get("speaker", "").startswith("Patrick") and self.engine.patrick_habla.tiene("habla")):
+            hablando = dlg.chars < len(dlg.current_dialogue["text"])
+            idx = (1 + (self.t // 7) % 4) if hablando else 0
+            self.engine.patrick_habla.draw(screen, "habla", idx, self.player_x - cam, self.player_y,
+                                           ALTURA_JUGADOR, k, self.player_dir == "izq")
+            return
+        idx = int(self.player_anim) if self.player_moving else 0
+        self.engine.patrick.draw(screen, estado, idx, self.player_x - cam, self.player_y, ALTURA_JUGADOR, k, flip)
+
+    def dibujar_fondo(self, screen, cam):
+        screen.fill((0, 0, 0))
+        if self.bg:
+            screen.blit(self.bg, (-cam, 0))
+        else:
+            pygame.draw.rect(screen, (46, 52, 64), (0, 0, ANCHO, self.floor_top))
+            pygame.draw.rect(screen, (92, 98, 108), (0, self.floor_top, ANCHO, ALTO - self.floor_top))
+
+    def render(self, screen):
+        cam = int(self.cam_x)
+        self.dibujar_fondo(screen, cam)
+        for p in self.decor:
+            if -400 < p.x - cam < ANCHO + 400:
+                p.draw(screen, cam)
+        for po in self.portales:
+            self._dibujar_portal(screen, po, cam)
+        for l in self.luces:
+            l.draw(screen, cam, self.t)
+        ents = [(p.y, 0, p) for p in self.props]
+        ents += [(c.y, 1, c) for c in self.pistas if not self.engine.inventory.has_item(c.id) and not c.oculta
+                 and (not c.sutil or abs(c.x - self.player_x) < 260)]
+        ents += [(s.y, 0, s) for s in self.escondites if s.img_c]
+        ents += [(n.y, 2, n) for n in self.npcs]
+        ents.append((self.player_y, 3, None))
+        ents.sort(key=lambda e: (e[0], e[1]))
+        for _, tipo, obj in ents:
+            if tipo == 0:
+                if -400 < obj.x - cam < ANCHO + 400:
+                    obj.draw(screen, cam)
+            elif tipo == 1:
+                screen.blit(obj.img, obj.img.get_rect(midbottom=(obj.x - cam, obj.y)))
+            elif tipo == 2:
+                obj.draw(screen, cam, self)
+            else:
+                self.dibujar_jugador(screen, cam)
+        self.render_extra(screen, cam)
+        self._dibujar_indicadores(screen, cam)
+        self.draw_map_icon(screen)
+
+    def render_extra(self, screen, cam):
+        pass
+
+    def _dibujar_portal(self, screen, po, cam):
+        cerca = self.focus is not None and self.focus[1] is po
+        img = po.img_abierta if (cerca and po.img_abierta) else po.img
+        if img and po.img_pos:
+            screen.blit(img, (po.img_pos[0] - img.get_width() // 2 - cam, po.img_pos[1] - img.get_height()))
+        elif po.flecha and not img:
+            z = po.zona
+            a = 90 + int(60 * math.sin(self.t * 0.08))
+            s = pygame.Surface((46, 46), pygame.SRCALPHA)
+            pygame.draw.polygon(s, (255, 226, 120, a), [(23, 4), (44, 26), (30, 26), (30, 42), (16, 42), (16, 26), (2, 26)])
+            if po.flecha_dir:
+                s = pygame.transform.rotate(s, {"arriba": 0, "izq": 90, "der": -90, "abajo": 180}.get(po.flecha_dir, 0))
+            elif po.zona.width >= 100 and po.destino:
+                esq = -1 if z.centerx < self.world_w / 2 else 1
+                if esq < 0:
+                    s = pygame.transform.rotate(s, 90)
+                else:
+                    s = pygame.transform.rotate(s, -90)
+            screen.blit(s, (z.centerx - 23 - cam, z.centery - 23))
+
+    def _dibujar_indicadores(self, screen, cam):
+        ic = self.engine.icons
+        bob = math.sin(self.t * 0.1) * 4
+        self.prompt = ""
+        for c in self.pistas:
+            if c.oculta or self.engine.inventory.has_item(c.id):
+                continue
+            d = abs(c.x - self.player_x)
+            if d < 460 and not c.sutil:
+                sx, sy = c.x - cam, c.y - c.img.get_height() // 2
+                ic.destello(screen, sx + 16, sy - 16, self.t + c.x, 13)
+                ic.destello(screen, sx - 18, sy + 6, self.t * 1.3 + c.x, 8)
+                signo = ic.signo("!", (200, 40, 40)) if c.data["importante"] else ic.signo("?", (30, 60, 150))
+                screen.blit(signo, (sx - 19, c.y - c.img.get_height() - 52 + bob))
+            if self.focus and self.focus[1] is c:
+                sx = c.x - cam
+                screen.blit(ic.lupa(40), (sx + 22, c.y - c.img.get_height() - 30))
+                self.prompt = "Inspeccionar: " + c.data["nombre"]
+        for n in self.npcs:
+            if self.focus and self.focus[1] is n:
+                self.prompt = "Hablar con " + n.name
+            if abs(n.x - self.player_x) < 420 or (self.focus and self.focus[1] is n):
+                k = self.persp(n.y)
+                top = n.y - n.altura_dibujada
+                signo = ic.signo("!", (200, 40, 40)) if n.tiene_novedad() else ic.burbuja()
+                screen.blit(signo, (n.x - cam - signo.get_width() // 2, top - 54 + bob))
+        if self.focus and self.focus[0] == "escondite":
+            z = self.focus[1].zona
+            screen.blit(ic.lupa(40), (z.centerx - cam - 20, z.top - 44 + bob))
+            self.prompt = "Registrar: " + self.focus[1].nombre
+        if self.focus and self.focus[0] in ("portal", "accion"):
+            self.prompt = self.focus[1].etiqueta
+            if self.focus[0] == "portal" and self.focus[1].bloqueo and self.focus[1].bloqueo(self):
+                screen.blit(ic.candado(), (self.focus[1].zona.centerx - cam - 15, self.focus[1].zona.top - 40 + bob))
+        if self.prompt:
+            fuente = self.engine.font_med
+            w = fuente.size(self.prompt)[0] + 100
+            r = pygame.Rect(ANCHO // 2 - w // 2, ALTO - 62, w, 46)
+            draw_panel(screen, r, alpha=225, radius=12, width=2)
+            screen.blit(ic.tecla("E"), (r.x + 12, r.y + 4))
+            draw_text(screen, fuente, self.prompt, (255, 236, 150), (r.x + 62, r.y + 11))
+
+
+# ---------------------------------------------------------------------------
+#  FONDOS GENERADOS EN CÓDIGO (pasillo de ascensores y archivo)
+# ---------------------------------------------------------------------------
+def fondo_pasillo(w):
+    s = pygame.Surface((w, ALTO))
+    top = 450
+    for y in range(top):
+        t = y / top
+        pygame.draw.line(s, (int(lerp(172, 206, t)), int(lerp(166, 198, t)), int(lerp(150, 180, t))), (0, y), (w, y))
+    pygame.draw.rect(s, (48, 54, 66), (0, 0, w, 46))
+    for x in range(60, w, 320):
+        pygame.draw.rect(s, (225, 225, 212), (x, 12, 170, 18), border_radius=3)
+        pygame.draw.rect(s, (255, 255, 236), (x + 6, 16, 158, 10), border_radius=2)
+    for x in range(0, w, 200):
+        pygame.draw.line(s, (146, 140, 124), (x, 60), (x, top - 100), 2)
+    pygame.draw.rect(s, (66, 88, 108), (0, top - 100, w, 100))
+    pygame.draw.rect(s, (214, 209, 194), (0, top - 106, w, 8))
+    pygame.draw.rect(s, (36, 44, 54), (0, top - 14, w, 14))
+    y, fila = top, 0
+    while y < ALTO:
+        h = int(26 + (y - top) / 5)
+        for x in range(-55 * (fila % 2), w, 110):
+            base = (156, 164, 166) if ((x // 110) + fila) % 2 == 0 else (140, 148, 152)
+            pygame.draw.rect(s, base, (x, y, 110, h))
+            pygame.draw.rect(s, (108, 116, 122), (x, y, 110, h), 1)
+        y += h
+        fila += 1
+    pygame.draw.rect(s, (56, 64, 92), (0, 548, w, 92))
+    pygame.draw.rect(s, (200, 168, 88), (0, 548, w, 4))
+    pygame.draw.rect(s, (200, 168, 88), (0, 636, w, 4))
+    sombra = pygame.Surface((w, 60), pygame.SRCALPHA)
+    for i in range(60):
+        pygame.draw.line(sombra, (0, 0, 0, int(70 * (1 - i / 60))), (0, i), (w, i))
+    s.blit(sombra, (0, top))
+    return s
+
+
+def fondo_archivo(w):
+    import random
+    rnd = random.Random(7)
+    s = pygame.Surface((w, ALTO))
+    top = 440
+    s.fill((38, 44, 56))
+    pygame.draw.rect(s, (28, 32, 42), (0, 0, w, 40))
+    for x in range(20, w, 200):
+        pygame.draw.rect(s, (72, 58, 44), (x, 60, 180, 372))
+        pygame.draw.rect(s, (40, 30, 22), (x, 60, 180, 372), 3)
+        for fila in range(5):
+            y = 68 + fila * 72
+            pygame.draw.rect(s, (30, 24, 18), (x + 6, y + 62, 168, 6))
+            bx = x + 10
+            while bx < x + 166:
+                bw = rnd.randint(12, 26)
+                bh = rnd.randint(38, 58)
+                col = rnd.choice([(176, 150, 98), (150, 128, 84), (110, 120, 140), (130, 70, 60), (200, 190, 160)])
+                pygame.draw.rect(s, col, (bx, y + 62 - bh, bw, bh))
+                pygame.draw.rect(s, (30, 24, 18), (bx, y + 62 - bh, bw, bh), 1)
+                bx += bw + 2
+    pygame.draw.rect(s, (22, 26, 34), (0, top - 12, w, 12))
+    y, fila = top, 0
+    while y < ALTO:
+        h = int(22 + (y - top) / 6)
+        for x in range(-90 * (fila % 2), w, 180):
+            tono = rnd.randint(-10, 10)
+            pygame.draw.rect(s, (112 + tono, 82 + tono, 56 + tono // 2), (x, y, 180, h))
+            pygame.draw.rect(s, (62, 44, 30), (x, y, 180, h), 1)
+        y += h
+        fila += 1
+    sombra = pygame.Surface((w, ALTO), pygame.SRCALPHA)
+    sombra.fill((0, 0, 20, 70))
+    s.blit(sombra, (0, 0))
+    return s
+
+
+# ---------------------------------------------------------------------------
+#  CINEMÁTICA Y MAPA (conservadas)
+# ---------------------------------------------------------------------------
+class CinematicScene(Scene):
+    def __init__(self, engine):
+        super().__init__(engine)
+        self.steps = [
+            {"img": "cinematica_1", "speaker": "Narrador", "text": "En la universidad de ciencias, la noche parecía tranquila...", "avatar": "narrador"},
+            {"img": "cinematica_2", "speaker": "Narrador", "text": "Hasta que encontraron al decano en su despacho. La causa oficial: un infarto.", "avatar": "narrador"},
+            {"img": "cinematica_3", "speaker": "Patrick Jane", "text": "Patrick Jane observó la taza. Algo no encajaba.", "avatar": "patrick_cafe"},
+            {"img": "cinematica_4", "speaker": "Patrick Jane", "text": "Una sonrisa de confusión. Un parpadeo asimétrico. No era un infarto.", "avatar": "patrick_jane"},
+            {"img": "cinematica_5", "speaker": "Teresa Lisbon", "text": "Teresa Lisbon analizó las muestras, aunque dudaba de los métodos de Jane.", "avatar": "lisbon_pensando"},
+            {"img": "cinematica_6", "speaker": "Narrador", "text": f"{TOTAL_PISTAS} pistas, ninguna a la vista. Una verdad. Cada detalle importa.", "avatar": "narrador"},
+            {"img": "cinematica_7", "speaker": "Narrador", "text": "Biblioteca, laboratorio, hospital y el edificio principal: cada lugar oculta una parte del misterio.", "avatar": "narrador"},
+            {"img": "cinematica_8", "speaker": "Narrador", "text": "El Dr. Derivada. Una mente brillante... y una sonrisa demasiado fría.", "avatar": "narrador"}
+        ]
+        self.current_index = 0
+        self.full_text = ""
+        self.displayed_text = ""
+        self.text_index = 0
+        self.anim_timer = 0.0
+        self.bg = None
+        self.load_current_step()
+
+    def on_enter(self):
+        self.current_index = 0
+        self.load_current_step()
+
+    def load_current_step(self):
+        if self.current_index < len(self.steps):
+            step = self.steps[self.current_index]
+            self.bg = self.engine.assets.load_image(step["img"], (ANCHO, ALTO), folder_hint="cinematicas")
+            if not self.bg:
+                self.bg = self.engine.assets.load_image("portada", (ANCHO, ALTO))
+            self.speaker = step["speaker"]
+            self.full_text = step["text"]
+            self.avatar_name = step["avatar"]
+            self.displayed_text = ""
+            self.text_index = 0
+            self.anim_timer = 0.0
+        else:
+            self.terminar()
+
+    def terminar(self):
+        self.engine.empezar_investigacion()
+
+    def handle_input(self, event):
+        if event.type == pygame.KEYDOWN:
+            if event.key == pygame.K_ESCAPE:
+                self.terminar()
+            elif event.key in (pygame.K_SPACE, pygame.K_RETURN, pygame.K_KP_ENTER, pygame.K_e):
+                if self.text_index < len(self.full_text):
+                    self.displayed_text = self.full_text
+                    self.text_index = len(self.full_text)
+                else:
+                    self.current_index += 1
+                    self.load_current_step()
+        elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            pygame.event.post(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_SPACE, mod=0, unicode=" "))
+
+    def update(self):
+        if self.text_index < len(self.full_text):
+            self.anim_timer += self.engine.velocidad_texto() * 0.5
+            while self.anim_timer >= 1 and self.text_index < len(self.full_text):
+                self.anim_timer -= 1
+                self.text_index += 1
+                self.displayed_text = self.full_text[:self.text_index]
+
+    def render(self, screen):
+        screen.fill((0, 0, 0))
+        if self.bg:
+            screen.blit(self.bg, (0, 0))
+        box_rect = pygame.Rect(50, ALTO - 165, ANCHO - 100, 145)
+        draw_panel(screen, box_rect, (15, 15, 25), (220, 190, 130), 235, 12, 3)
+        avatar = self.engine.assets.load_portrait(self.avatar_name, (110, 110)) or \
+            self.engine.assets.load_portrait("narrador", (110, 110))
+        if avatar:
+            screen.blit(avatar, (box_rect.x + 20, box_rect.y + 17))
+        draw_text(screen, self.engine.font_med, self.speaker, (250, 210, 110), (box_rect.x + 145, box_rect.y + 14))
+        for i, l in enumerate(wrap_text(self.engine.font_med, self.displayed_text, box_rect.width - 190)[:3]):
+            screen.blit(self.engine.font_med.render(l, True, (255, 255, 255)), (box_rect.x + 145, box_rect.y + 52 + i * 28))
+        draw_text(screen, self.engine.font_small, "[Espacio] continuar   [Esc] saltar", (180, 180, 190),
+                  (box_rect.right - 20, box_rect.bottom - 24), right=True)
+
+
+class MapScene(Scene):
+    mostrar_contador = True
+
+    def __init__(self, engine):
+        super().__init__(engine)
+        self.bg = self.engine.assets.load_image("mapa_mundo", (ANCHO, ALTO))     # mapa actualizado
+        self.nuevo = self.bg is not None
+        if not self.bg:
+            self.bg = self.engine.assets.load_image("mapa", (ANCHO, ALTO))
+        if not self.bg:
+            self.bg = self.engine.assets.load_image("mapa.jpeg", (ANCHO, ALTO))
+        sx, sy = ANCHO / MAPA_BASE[0], ALTO / MAPA_BASE[1]
+        conv = lambda t: pygame.Rect(int(t[0] * sx), int(t[1] * sy), int(t[2] * sx), int(t[3] * sy))
+        self.zonas = {k: (conv(z["label"]), conv(z["edificio"]), z["destino"]) for k, z in MAPA_ZONAS.items()}
+        self.hover = None
+        self.rect_interro = pygame.Rect(ANCHO - 270, ALTO - 58, 240, 42)
+        self.rect_volver = pygame.Rect(ANCHO - 420, ALTO - 58, 130, 42)
+
+    def zona_en(self, pos):
+        for k, (lab, edi, _d) in self.zonas.items():
+            if lab.collidepoint(pos) or edi.collidepoint(pos):
+                return k
+        return None
+
+    def ir_zona(self, k):
+        self.engine.sfx("click")
+        self.engine.change_scene(self.zonas[k][2])
+
+    def volver(self):
+        e = self.engine
+        e.change_scene(e.escena_previa if e.escena_previa not in ("mapa", "menu", None) else "oficina")
+
+    def handle_input(self, event):
+        e = self.engine
+        if event.type == pygame.MOUSEMOTION:
+            self.hover = self.zona_en(event.pos)
+        elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            k = self.zona_en(event.pos)
+            if k:
+                self.ir_zona(k)
+            elif self.rect_interro.collidepoint(event.pos):
+                e.sfx("click")
+                e.ir_a_interrogatorio()
+            elif self.rect_volver.collidepoint(event.pos):
+                self.volver()
+        elif event.type == pygame.KEYDOWN:
+            if event.key in (pygame.K_1, pygame.K_KP1):
+                e.change_scene("biblioteca")
+            elif event.key in (pygame.K_2, pygame.K_KP2):
+                e.change_scene("laboratorio")
+            elif event.key in (pygame.K_3, pygame.K_KP3):
+                e.change_scene("hospital")
+            elif event.key in (pygame.K_4, pygame.K_KP4):
+                e.change_scene("oficina")
+            elif event.key in (pygame.K_5, pygame.K_KP5):
+                e.ir_a_interrogatorio()
+            elif event.key in (pygame.K_6, pygame.K_KP6):
+                e.change_scene("universidad")
+            elif event.key in (pygame.K_7, pygame.K_KP7):
+                e.change_scene("archivo")
+            elif event.key in (pygame.K_8, pygame.K_KP8):
+                e.change_scene("despacho_decano")
+            elif event.key in (pygame.K_o, pygame.K_m):
+                self.volver()
+
+    def _conteo(self, tecla):
+        e = self.engine
+        for t, _n, escenas in ZONAS_MAPA:
+            if t == tecla:
+                total = sum(1 for c in CLUES if c["escena"] in escenas)
+                hechas = sum(1 for c in CLUES if c["escena"] in escenas and e.inventory.has_item(c["id"]))
+                return hechas, total
+        return 0, 0
+
+    def render(self, screen):
+        screen.fill((0, 0, 0))
+        e = self.engine
+        if self.bg:
+            screen.blit(self.bg, (0, 0))
+        else:
+            screen.blit(e.font_med.render("No se pudo cargar 'mapa'. Revisa la carpeta fondos.", True, (255, 100, 100)), (50, 50))
+        if self.nuevo:
+            for k, (lab, edi, _d) in self.zonas.items():
+                hechas, total = self._conteo(k)
+                if k != "4" and total:       # contador real (tapa el "(0/5)" dibujado en la imagen)
+                    col = self.bg.get_at((lab.x + 6, lab.bottom - 6))[:3]
+                    pygame.draw.rect(screen, col, (lab.x + 4, lab.y + int(lab.h * 0.5), lab.w - 8, int(lab.h * 0.45)))
+                    txt = f"({hechas}/{total})"
+                    c = (120, 235, 150) if hechas == total else (140, 200, 255)
+                    surf = e.font_small.render(txt, True, c)
+                    screen.blit(surf, (lab.centerx - surf.get_width() // 2, lab.y + int(lab.h * 0.56)))
+                if self.hover == k:
+                    pygame.draw.rect(screen, (255, 226, 120), lab.inflate(6, 6), 3, border_radius=6)
+                    pygame.draw.rect(screen, (255, 226, 120), edi, 2, border_radius=6)
+            bloq = e.inventory.count() < PISTAS_MINIMAS
+            for r, txt, ok in ((self.rect_interro, "[5] Interrogatorio" + (" 🔒" if False else (" (bloqueado)" if bloq else "")), not bloq),
+                               (self.rect_volver, "[O] Volver", True)):
+                over = r.collidepoint(pygame.mouse.get_pos())
+                draw_panel(screen, r, (60, 52, 30) if (over and ok) else (20, 20, 30), (250, 214, 120) if ok else (110, 100, 80), 235, 8, 2)
+                draw_text(screen, e.font_small, txt, (255, 236, 160) if ok else (150, 150, 150), (r.centerx, r.y + 11), center=True)
+            return
+        partes = []
+        for tecla, nombre, escenas in ZONAS_MAPA:
+            total = sum(1 for c in CLUES if c["escena"] in escenas)
+            hechas = sum(1 for c in CLUES if c["escena"] in escenas and e.inventory.has_item(c["id"]))
+            partes.append(f"[{tecla}] {nombre} {hechas}/{total}")
+        partes.append("[5] Interrogatorio" + ("" if e.inventory.count() >= PISTAS_MINIMAS else " (bloqueado)"))
+        partes.append("[O] Volver")
+        box_info = pygame.Rect(30, ALTO - 70, ANCHO - 60, 50)
+        draw_panel(screen, box_info, (20, 20, 30), (200, 180, 120), 235, 8, 2)
+        txt = "   ".join(partes)
+        screen.blit(self.engine.font_small.render(txt, True, (255, 230, 150)), (box_info.x + 16, box_info.y + 15))
+
+
+# ---------------------------------------------------------------------------
+#  ESCENARIOS EXPLORABLES
+# ---------------------------------------------------------------------------
+class OfficeScene(ExplorableScene):
+    PADRE = "mapa"
+
+    def __init__(self, engine):
+        bg, w = crear_fondo_ajustado(engine, "esena_oficial", stretch=1.5)
+        super().__init__(engine, "oficina", bg, w, floor=(445, 705), margen=(60, 60), smin=0.82)
+
+    def build(self):
+        e = self.engine
+        self.spawn_default = (300, 610)
+        self.add_prop("mob_planta", 1180, 500, k=1.3)
+        self.add_prop("mob_archivador_a", 1330, 500, k=1.3)
+        self.add_prop("mob_archivador_b", 1420, 500, k=1.3)
+        self.add_prop("escena_marcador_3", 700, 650, k=1.2, bloquea=False, decor=True)
+        self.add_prop("escena_cinta_poste", 520, 615, k=1.2, bloquea=False, decor=True)
+        self.add_cartel("CBI · ASCENSORES", 1745, 150, 220)
+        # Ascensor integrado en la pared lisa del fondo (antes: sprite con parche de pared en x=1790)
+        # a = Prop(e, "ascensor_cerrado", 0, 0, 1.2).img ; b = Prop(e, "ascensor_abierto", 0, 0, 1.2).img
+        self.add_ascensor(1745, 442, "pasillo_ascensores", "Subir al pasillo de ascensores", (400, 610),
+                          "Piso 11 · Pasillo de ascensores")
+        # escondites (las pistas ya no estan a la vista)
+        self.add_cont("papelera", 790, 655, 85, "Papelera", clue="pista_oficina_sobre")
+        self.add_cont("caja_archivo", 520, 565, 62, "Caja de archivo", vacio="Solo facturas de papelería de hace dos años.")
+        self.add_cont("armario", 1030, 505, 150, "Armario", vacio="Material de oficina. Ni rastro de sobres.")
+        self.add_cont("planta", 250, 520, 140, "Maceta", vacio="Tierra, una colilla y ninguna pista.")
+        self.add_npc(WalkingNPC(e, "Teresa Lisbon", e.lisbon, 900, 1380, 590, target_h=280,
+                                portrait="lisbon_seria", pose="idle", rol="lisbon", speed=0.9))
+
+    def al_entrar(self):
+        e = self.engine
+        pistas = e.inventory.count()
+        if not e.progreso["tutorial"]:
+            e.progreso["tutorial"] = True
+            e.dialogue.load_sequence([
+                {"speaker": "Patrick Jane", "text": "Bienvenido a la oficina principal, {nombre}.", "avatar": "patrick_jane"},
+                {"speaker": "Patrick Jane", "text": "Muévete con WASD o las flechas. [E] interactúa, [Z] abre el cuaderno de pistas y [M] el mapa.", "avatar": "patrick_cafe"},
+                {"speaker": "Teresa Lisbon", "text": f"Hay {TOTAL_PISTAS} pistas repartidas por el campus, y ninguna está a la vista: revisa papeleras, cajones y armarios.", "avatar": "lisbon_seria"},
+                {"speaker": "Patrick Jane", "text": "Los ascensores del fondo conducen al resto del edificio. ¡Investiga con atención!", "avatar": "patrick_jane"},
+            ])
+        elif pistas >= PISTAS_MINIMAS:
+            e.toast("Ya puedes acusar", "Sala de interrogatorios desbloqueada")
+
+
+class HallScene(ExplorableScene):
+    """Pasillo de ascensores: conecta la oficina, el archivo, la sala de investigación y el interrogatorio."""
+    PADRE = "oficina"
+
+    def __init__(self, engine):
+        w = 2700
+        super().__init__(engine, "pasillo_ascensores", fondo_pasillo(w), w, floor=(455, 705), margen=(60, 60), smin=0.84)
+
+    def build(self):
+        e = self.engine
+        self.spawn_default = (400, 610)
+        base = 458
+
+        def bloqueo_interrogatorio(scene):
+            if e.inventory.count() >= PISTAS_MINIMAS:
+                return None
+            return [{"speaker": "Teresa Lisbon", "text": f"La sala está precintada, {{nombre}}. Necesitamos al menos {PISTAS_MINIMAS} pistas "
+                     f"({e.inventory.count()}/{PISTAS_MINIMAS}) para presionar al sospechoso.", "avatar": "lisbon_seria"}]
+
+        el_a, el_b = Prop(e, "ascensor_cerrado", 0, 0, 1.2).img, Prop(e, "ascensor_abierto", 0, 0, 1.2).img
+        self.add_cartel("ASCENSOR A · OFICINA", 390, 95, 260)
+        self.add_ascensor(390, base, "oficina", "Bajar a la oficina CBI", (1745, 620), "Piso 10 · Oficina CBI")
+        self.add_cartel("ASCENSOR B · ARCHIVO", 760, 95, 270)
+        self.add_ascensor(760, base, "archivo", "Bajar al archivo del sótano", (330, 620), "Sótano · Archivo")
+        pd = Prop(e, "puerta_doble_cerrada", 0, 0, 1.4).img
+        pda = Prop(e, "puerta_doble_abierta", 0, 0, 1.4).img
+        self.add_cartel("SALA DE INVESTIGACIÓN", 1330, 118, 300, (70, 50, 30))
+        self.add_portal((1230, base, 200, 250), "sala_investigacion", "Entrar a la sala de investigación",
+                        spawn=(200, 650), img=pd, img_abierta=pda, img_pos=(1330, base))
+        pre = Prop(e, "puerta_precintada", 0, 0, 1.4).img
+        cer = Prop(e, "puerta_cerrada", 0, 0, 1.4).img
+        abierta = Prop(e, "puerta_abierta", 0, 0, 1.4).img
+        self.puerta_cerrada, self.puerta_precintada = cer, pre
+        self.add_cartel("INTERROGATORIOS", 1980, 118, 250, (80, 30, 30))
+        self.portal_interro = self.add_portal((1890, base, 180, 250), "interrogatorio", "Entrar a la sala de interrogatorios",
+                                              spawn=(200, 650), bloqueo=bloqueo_interrogatorio,
+                                              img=pre, img_abierta=abierta, img_pos=(1980, base))
+        sal = Prop(e, "puerta_salida", 0, 0, 1.4).img
+        self.add_cartel("SALIDA · MAPA", 2500, 118, 220, (20, 90, 50))
+        self.add_portal((2410, base, 180, 250), "mapa", "Salir del edificio (mapa)", img=sal, img_pos=(2500, base))
+        # mobiliario y escenografía con colisión
+        self.add_prop("mob_planta", 1020, 492, k=1.2)
+        self.add_prop("mob_archivador_a", 1640, 492, k=1.3)
+        self.add_prop("mob_archivador_b", 1730, 492, k=1.3)
+        self.add_prop("mob_planta", 2280, 492, k=1.2)
+        self.add_prop("cuerda_barrera", 1700, 560, k=1.2, bloquea=False, decor=True)
+        self.add_prop("flecha_suelo_brillo", 1330, 600, k=0.8, bloquea=False, decor=True)
+        self.add_prop("pista_huellas_b", 1560, 655, k=1.0, bloquea=False, decor=True)
+        self.add_luz("luz_aplique_pared", 1120, 150, 150, 70)
+        self.add_luz("luz_aplique_pared", 2190, 150, 150, 70)
+        self.add_cont("armario", 960, 525, 150, "Armario de mantenimiento", clue="pista_pasillo_cables")
+        self.marcar_sutil("pista_pasillo_huellas")
+        self.add_cont("papelera", 1120, 645, 85, "Papelera", vacio="Vasos de café y un ticket de aparcamiento.")
+        self.add_cont("caja_archivo", 2350, 615, 62, "Caja de cartón", vacio="Bombillas de repuesto. Nada más.")
+        self.add_npc(WalkingNPC(e, "Teresa Lisbon", e.lisbon, 1530, 1530, 640, target_h=280,
+                                portrait="lisbon_pensando", pose="libreta", rol="lisbon"))
+
+    def al_entrar(self):
+        if self.engine.inventory.count() >= PISTAS_MINIMAS:
+            self.portal_interro.img = self.puerta_cerrada
+        else:
+            self.portal_interro.img = self.puerta_precintada
+        if "hall" not in self.engine.visitadas:
+            self.engine.dialogue.load_sequence([
+                {"speaker": "Patrick Jane", "text": "El pasillo de ascensores. Aquí empieza y termina todo el edificio.", "avatar": "patrick_jane"},
+                {"speaker": "Teresa Lisbon", "text": "Investigación a la derecha, archivo en el ascensor B. Y esa puerta precintada no se abre sin pruebas.", "avatar": "lisbon_seria"},
+            ])
+            self.engine.visitadas.add("hall")
+
+
+class InvestigationScene(ExplorableScene):
+    PADRE = "pasillo_ascensores"
+
+    def __init__(self, engine):
+        bg, w = crear_fondo_ajustado(engine, "esena_investigacion", stretch=1.3, espejo=2)
+        super().__init__(engine, "sala_investigacion", bg, w, floor=(585, 708), margen=(60, 60), smin=0.92)
+
+    def build(self):
+        e = self.engine
+        self.spawn_default = (200, 650)
+        self.add_portal((40, 585, 150, 123), "pasillo_ascensores", "Salir al pasillo de ascensores", spawn=(1330, 640))
+        self.add_cartel("SALA DE INVESTIGACIÓN", 560, 120, 300, (70, 50, 30))
+        self.add_luz("luz_lampara_techo", 1050, 0, 260, 95, parpadeo=True)
+        self.add_prop("escena_cinta_poste", 760, 668, k=1.2, bloquea=False, decor=True)
+        self.add_prop("escena_marcador_1", 930, 690, k=1.1, bloquea=False, decor=True)
+        self.add_prop("escena_marcador_2", 1010, 698, k=1.1, bloquea=False, decor=True)
+        self.add_cont("corcho", 360, 612, 150, "Tablero de corcho", clue="pista_investigacion_tablero", bloquea=False)
+        self.add_cont("escritorio", 1180, 645, 120, "Escritorio", clue="evidencia_adn")
+        self.add_cont("archivador", 800, 640, 170, "Archivador", vacio="Expedientes antiguos sin relación con el caso.")
+        self.add_cont("papelera", 2000, 655, 85, "Papelera", vacio="Solo envoltorios de comida rápida.")
+        self.add_cont("armario", 2600, 630, 150, "Armario", vacio="Chalecos y linternas. Nada escondido.")
+        self.add_cont("caja", 1700, 655, 70, "Caja de evidencias", vacio="Bolsas de evidencia vacías y etiquetadas.")
+        self.add_npc(WalkingNPC(e, "Kim Cho", e.cho, 1500, 1500, 660, target_h=290,
+                                portrait="kim_cho", pose="tablilla", rol="cho"))
+
+
+class ArchiveScene(ExplorableScene):
+    PADRE = "pasillo_ascensores"
+
+    def __init__(self, engine):
+        bg, w = crear_fondo_ajustado(engine, "esena_sotano")
+        self.nuevo = bg is not None      # fondo nuevo del sotano; si falta, se usa el generado en codigo
+        if self.nuevo:
+            super().__init__(engine, "archivo", bg, w, floor=(470, 712), margen=(60, 60), smin=0.84)
+        else:
+            w = 2500
+            super().__init__(engine, "archivo", fondo_archivo(w), w, floor=(450, 705), margen=(60, 60), smin=0.84)
+
+    def build_nuevo(self):
+        e = self.engine
+        self.spawn_default = (330, 620)
+        self.add_portal((180, 470, 270, 120), "pasillo_ascensores", "Subir las escaleras al pasillo",
+                        spawn=(760, 620), banner="Piso 11 · Pasillo de ascensores", sfx="puerta", flecha_dir="arriba")
+        self.add_hot("Casilleros", (490, 470, 290, 60), area=(480, 200, 300, 270),
+                     vacio="Ropa de trabajo y un candado oxidado. Ninguna pista.")
+        self.add_hot("Estantería de carpetas", (800, 470, 290, 60), area=(800, 160, 290, 310), clue="pista_archivo_expediente")
+        self.add_hot("Baúl verde", (1125, 470, 100, 50), area=(1120, 400, 110, 70), clue="pista_archivo_tarjeta")
+        self.add_hot("Mesa de trabajo", (1270, 470, 350, 60), area=(1265, 290, 360, 180),
+                     vacio="Una lámpara encendida y notas sin sentido. Alguien trabajó aquí hace poco.")
+        self.add_hot("Cajas apiladas", (1620, 470, 80, 50), area=(1620, 350, 75, 120), vacio="Material de oficina viejo.")
+        self.add_hot("Papelera", (1910, 470, 80, 50), area=(1910, 385, 75, 85), vacio="Vasos de plástico y servilletas.")
+        self.add_hot("Cajas del rincón", (60, 470, 100, 50), area=(0, 350, 140, 120), vacio="Cajas selladas con fecha de 2009.")
+        self.add_npc(WalkingNPC(e, "Kim Cho", e.cho, 1560, 1560, 650, target_h=290,
+                                portrait="kim_cho", pose="linterna", rol="cho"))
+
+    def build(self):
+        if self.nuevo:
+            self.build_nuevo()
+            return
+        e = self.engine
+        self.spawn_default = (260, 620)
+        el_b = Prop(e, "ascensor_abierto", 0, 0, 1.2).img
+        self.add_portal((90, 450, 190, 255), "pasillo_ascensores", "Subir al pasillo de ascensores",
+                        spawn=(760, 620), banner="Piso 11 · Pasillo de ascensores", sfx="ascensor",
+                        img=el_b, img_pos=(190, 456))
+        self.add_cartel("ARCHIVO · SÓTANO", 380, 135, 240)
+        # filas de archivadores (colisiones) dejando pasillos libres
+        for x in (560, 650, 1250, 1340, 1430, 1900, 1990):
+            self.add_prop("mob_archivador_a" if (x // 90) % 2 else "mob_archivador_b", x, 500, k=1.3)
+        for x, y in ((820, 590), (1620, 590), (2260, 580)):
+            self.add_prop("mob_casillero", x, y, k=1.1)
+        self.add_prop("mob_cajas_palet", 1100, 560, k=1.2)
+        self.add_prop("mob_rack_servidores", 2350, 510, k=1.2)
+        self.add_prop("escena_cinta_poste", 1500, 670, k=1.1, bloquea=False, decor=True)
+        for x in (700, 1450, 2150):
+            self.add_luz("luz_lampara_techo", x, 0, 280, 80)
+        self.add_luz("luz_linterna_haz", 1640, 380, 300, 100)
+        self.add_npc(WalkingNPC(e, "Kim Cho", e.cho, 1560, 1560, 650, target_h=290,
+                                portrait="kim_cho", pose="linterna", rol="cho"))
+
+
+class InterrogationScene(ExplorableScene):
+    PADRE = "pasillo_ascensores"
+
+    def __init__(self, engine):
+        bg, w = crear_fondo_ajustado(engine, "esenario_interrogatorio_cbi")
+        self.nuevo = bg is not None      # sala C.B.I. nueva; si falta, se usa el fondo anterior
+        if self.nuevo:
+            super().__init__(engine, "interrogatorio", bg, w, floor=(545, 712), margen=(60, 60), smin=0.92)
+        else:
+            bg, w = crear_fondo_ajustado(engine, "esenario_interrogatorio", stretch=1.9)
+            super().__init__(engine, "interrogatorio", bg, w, floor=(480, 708), margen=(60, 60), smin=0.9)
+
+    def build_nuevo(self):
+        e = self.engine
+        self.spawn_default = (210, 680)
+        self.add_portal((20, 540, 190, 170), "pasillo_ascensores", "Salir al pasillo de ascensores",
+                        spawn=(1980, 640), flecha_dir="izq")
+        self.obstacles.append(pygame.Rect(455, 575, 415, 60))     # mesa
+        self.obstacles.append(pygame.Rect(340, 565, 130, 55))     # silla izquierda
+        self.obstacles.append(pygame.Rect(850, 565, 140, 55))     # silla derecha
+        self.add_accion((470, 645, 400, 67), "Acusar al culpable", self.acusar)
+        self.add_npc(WalkingNPC(e, "Teresa Lisbon", e.lisbon, 250, 250, 610, target_h=280,
+                                portrait="lisbon_seria", pose="brazos", rol="lisbon"))
+        self.add_npc(WalkingNPC(e, "Kim Cho", e.cho, 1120, 1120, 620, target_h=290,
+                                portrait="kim_cho", pose="quieto", rol="cho"))
+
+    def build(self):
+        if self.nuevo:
+            self.build_nuevo()
+            return
+        e = self.engine
+        self.spawn_default = (200, 650)
+        mw = self.world_w
+        self.add_portal((40, 480, 150, 228), "pasillo_ascensores", "Salir al pasillo de ascensores", spawn=(1980, 640))
+        self.obstacles.append(pygame.Rect(int(mw * 0.30), 500, int(mw * 0.42), 70))
+        self.add_luz("luz_foco_techo", int(mw * 0.52), 0, 300, 70)
+        self.add_luz("luz_lampara_techo", int(mw * 0.50), 0, 340, 100, parpadeo=True)
+        self.add_accion((int(mw * 0.30), 560, int(mw * 0.42), 148), "Acusar al culpable", self.acusar)
+        self.add_npc(WalkingNPC(e, "Teresa Lisbon", e.lisbon, 330, 330, 650, target_h=280,
+                                portrait="lisbon_seria", pose="brazos", rol="lisbon"))
+        self.add_npc(WalkingNPC(e, "Kim Cho", e.cho, mw - 330, mw - 330, 650, target_h=290,
+                                portrait="kim_cho", pose="quieto", rol="cho"))
+
+    def acusar(self):
+        if self.engine.inventory.count() < PISTAS_MINIMAS:
+            self.engine.dialogue.load_sequence([{"speaker": "Teresa Lisbon",
+                                                 "text": "Todavía no tenemos pruebas suficientes, {nombre}.", "avatar": "lisbon_seria"}])
+            return
+        self.engine.sfx("puerta")
+        self.engine.change_scene("resuelto")
+
+    def al_entrar(self):
+        self.engine.dialogue.load_sequence([
+            {"speaker": "Patrick Jane", "text": "La sala de interrogatorios. Siéntate frente a la mesa cuando quieras acusar, {nombre}.", "avatar": "patrick_picaro"},
+            {"speaker": "Teresa Lisbon", "text": f"Llevamos {self.engine.inventory.count()}/{TOTAL_PISTAS} pistas. Acércate a la mesa y pulsa [E] para acusar.", "avatar": "lisbon_seria"},
+        ])
+
+
+class LibraryScene(ExplorableScene):
+    PADRE = "oficina"
+
+    def __init__(self, engine):
+        bg, w = crear_fondo_ajustado(engine, "esena_biblioteca")
+        super().__init__(engine, "biblioteca", bg, w, floor=(470, 705), margen=(60, 60), smin=0.85)
+
+    def build(self):
+        e = self.engine
+        self.spawn_default = (200, 620)
+        self.add_portal((40, 470, 140, 235), "oficina", "Volver a la oficina", spawn=(1300, 620))
+        self.obstacles.append(pygame.Rect(930, 480, 330, 40))
+        self.add_luz("luz_ventana", 1110, 120, 300, 55)
+        # Plantas retiradas por peticion (no se veian bien):
+        # self.add_prop("mob_planta", 420, 520, k=1.2)
+        # self.add_prop("mob_planta", 1900, 520, k=1.2)
+        nieves = self.add_npc(WalkingNPC(
+            e, "Nieves", e.nieves, 800, 1600, 600,
+            ["¡Hola {nombre}! Estoy patrullando y buscando más pistas por aquí.",
+             "La hora de la muerte en el informe no coincide con la autopsia.",
+             "Acércate a las notas y a la taza y pulsa [E] para llevarlas al inventario."],
+            target_h=280, portrait="secundario_nieves", pose="idle", speed=2.2))
+        nieves.frame_ticks = 8       # paso acorde a la velocidad: ya no "patina" al caminar
+        self.add_hot("Mesita con lámpara", (1450, 540, 170, 60), area=(1465, 440, 140, 110), clue="evidencia_taza")
+        self.add_hot("Sillones de lectura", (620, 540, 250, 55), area=(610, 440, 260, 110), clue="evidencia_notas_matematicas")
+        self.add_hot("Chimenea", (60, 500, 80, 50), area=(0, 420, 100, 140), vacio="Cenizas frías. Alguien quemó papeles, pero ya no queda nada legible.")
+        self.add_hot("Mesa de lectura", (120, 550, 260, 60), area=(110, 470, 270, 100), vacio="Libros de historia y una lupa olvidada.")
+        self.add_hot("Escalera", (430, 545, 170, 50), area=(410, 320, 190, 220), vacio="Solo polvo en los peldaños.")
+        self.add_hot("Escritorio del bibliotecario", (910, 600, 330, 60), area=(908, 490, 332, 110), vacio="Fichas de préstamo. Ninguna sospechosa.")
+        self.add_hot("Busto de mármol", (1340, 515, 90, 50), area=(1360, 440, 45, 75), vacio="Un busto de mármol. Pesa una tonelada y no oculta nada.")
+        self.add_hot("Sillones de la derecha", (1700, 550, 280, 50), area=(1715, 470, 270, 85), vacio="Entre los cojines, solo monedas sueltas.")
+
+
+class LabScene(ExplorableScene):
+    PADRE = "oficina"
+
+    def __init__(self, engine):
+        bg, w = crear_fondo_ajustado(engine, "esena_laboratorio", espejo=3)
+        super().__init__(engine, "laboratorio", bg, w, floor=(470, 705), margen=(60, 60), smin=0.85)
+
+    def build(self):
+        e = self.engine
+        self.spawn_default = (200, 620)
+        self.add_portal((40, 470, 140, 235), "oficina", "Volver a la oficina", spawn=(1300, 620))
+        self.add_luz("luz_linterna_haz", 1080, 380, 300, 90)
+        self.add_prop("mob_cajas_palet", 520, 560, k=1.2)
+        self.add_cont("caja", 790, 575, 70, "Caja de reactivos", clue="evidencia_tubo_ensayo")
+        self.add_cont("baul", 1180, 615, 70, "Baúl metálico", vacio="Matraces vacíos y guantes viejos.")
+        self.add_cont("papelera", 330, 625, 85, "Papelera", vacio="Papel de filtro usado.")
+        self.add_cont("armario", 1500, 520, 150, "Armario", vacio="Bata de laboratorio y gafas de protección.")
+        self.add_cont("caja_archivo", 1020, 545, 62, "Caja de archivo", vacio="Informes de seguridad de 2015.")
+        self.add_npc(WalkingNPC(e, "Kim Cho", e.cho, 1050, 1050, 640, target_h=290,
+                                portrait="kim_cho", pose="linterna", rol="cho"))
+
+    def al_entrar(self):
+        if "lab" not in self.engine.visitadas:
+            self.engine.visitadas.add("lab")
+            self.engine.dialogue.load_sequence([
+                {"speaker": "Kim Cho", "text": "Laboratorio asegurado, Jane. Todo lo que encuentres lo analizo aquí mismo.", "avatar": "kim_cho"}])
+
+
+class HospitalScene(ExplorableScene):
+    PADRE = "oficina"
+
+    def __init__(self, engine):
+        bg, w = crear_fondo_ajustado(engine, "esena_hospital", alternos=["pasillo_hospital"])
+        super().__init__(engine, "hospital", bg, w, floor=(440, 705), margen=(60, 60), smin=0.85)
+
+    def build(self):
+        e = self.engine
+        self.spawn_default = (160, 620)
+        self.add_portal((self.world_w - 300, 440, 240, 265), "pasillo_hospital", "Entrar al pasillo del hospital", spawn=(160, 620))
+        self.add_npc(WalkingNPC(
+            e, "Médico", e.medico, 500, 1200, 600,
+            ["¡Hola {nombre}! Bienvenido a la entrada del hospital.",
+             "Los informes médicos oficiales dicen que fue un infarto...",
+             "Camina hasta el fondo, acércate bien a la puerta y presiona [E] para entrar."],
+            target_h=275, portrait="medico_frente", pose="idle", speed=1.1))
+
+    def al_entrar(self):
+        if "hospital" not in self.engine.visitadas:
+            self.engine.visitadas.add("hospital")
+            self.engine.dialogue.load_sequence([
+                {"speaker": "Patrick Jane", "text": "Hemos llegado al hospital. Investiga la zona de entrada.", "avatar": "patrick_jane"},
+                {"speaker": "Patrick Jane", "text": "Avanza hacia la derecha hasta llegar a la puerta del fondo.", "avatar": "patrick_jane"}])
+
+
+class HospitalCorridorScene(ExplorableScene):
+    PADRE = "hospital"
+
+    def __init__(self, engine):
+        bg, w = crear_fondo_ajustado(engine, "pasillo_hospital", alternos=["esena_hospital"])
+        super().__init__(engine, "pasillo_hospital", bg, w, floor=(470, 705), margen=(60, 60), smin=0.85)
+
+    def build(self):
+        self.spawn_default = (160, 620)
+        self.add_portal((40, 470, 120, 235), "hospital", "Volver a la entrada del hospital", spawn="fin")
+        self.add_portal((self.world_w - 300, 470, 240, 235), "esena_hospital_2", "Entrar a pediatría", spawn=(160, 620))
+
+    def spawn_al_volver(self):
+        return "fin"
+
+    def al_entrar(self):
+        if "pasillo_h" not in self.engine.visitadas:
+            self.engine.visitadas.add("pasillo_h")
+            self.engine.dialogue.load_sequence([
+                {"speaker": "Patrick Jane", "text": "Estamos en el pasillo del hospital. Avanza hasta el fondo para llegar a pediatría.", "avatar": "patrick_jane"}])
+
+
+class HospitalInteriorScene(ExplorableScene):
+    PADRE = "pasillo_hospital"
+
+    def __init__(self, engine):
+        bg, w = crear_fondo_ajustado(engine, "esena_hospital_2")
+        super().__init__(engine, "esena_hospital_2", bg, w, floor=(440, 705), margen=(60, 60), smin=0.85)
+
+    def build(self):
+        self.spawn_default = (160, 620)
+        self.add_portal((40, 440, 120, 265), "pasillo_hospital", "Volver al pasillo", spawn="fin")
+        self.add_portal((self.world_w - 300, 440, 240, 265), "esena_hospital_3", "Entrar a la habitación privada", spawn=(160, 620))
+        self.add_hot("Carrito de monitor", (790, 500, 130, 60), area=(790, 357, 125, 145), clue="pista_hospital_informe")
+        self.add_hot("Estantería de juguetes", (450, 500, 250, 50), area=(450, 330, 250, 170), vacio="Cubos de colores y un osito. Nada más.")
+        self.add_hot("Cama con forma de barco", (920, 640, 330, 60), area=(920, 330, 330, 310), vacio="Sábanas limpias. Quien dormía aquí no dejó nada.")
+        self.add_hot("Estante de cubos", (1520, 490, 260, 50), area=(1520, 310, 260, 180), vacio="Juguetes de madera. Ni rastro de papeles.")
+        self.add_hot("Librería", (60, 520, 190, 60), area=(30, 450, 190, 150), vacio="Cuentos infantiles con las esquinas dobladas.")
+
+    def spawn_al_volver(self):
+        return "fin"
+
+    def al_entrar(self):
+        if "h2" not in self.engine.visitadas:
+            self.engine.visitadas.add("h2")
+            self.engine.dialogue.load_sequence([
+                {"speaker": "Patrick Jane", "text": "Pediatría. Un lugar demasiado alegre para guardar un secreto tan oscuro.", "avatar": "patrick_jane"}])
+
+
+class HospitalRoomScene3(ExplorableScene):
+    PADRE = "esena_hospital_2"
+
+    def __init__(self, engine):
+        bg, w = crear_fondo_ajustado(engine, "esena_hospital_3")
+        super().__init__(engine, "esena_hospital_3", bg, w, floor=(445, 705), margen=(60, 60), smin=0.85)
+
+    def build(self):
+        self.spawn_default = (160, 620)
+        self.add_portal((40, 445, 120, 260), "esena_hospital_2", "Volver a pediatría", spawn="fin")
+        self.add_hot("Bajo la cama", (740, 640, 350, 60), area=(735, 330, 350, 310), clue="pista_hospital_vidrio")
+        self.add_hot("Mesita izquierda", (600, 550, 140, 50), area=(615, 400, 120, 150), vacio="Un retrato y una pastillera vacía.")
+        self.add_hot("Mesita derecha", (1085, 550, 140, 50), area=(1085, 400, 130, 150), vacio="La lámpara funciona. El cajón está vacío.")
+        self.add_hot("Sillón", (1390, 630, 250, 50), area=(1385, 400, 255, 230), vacio="Entre los cojines, una moneda y nada más.")
+        self.add_hot("Librero", (315, 555, 230, 50), area=(315, 180, 225, 375), vacio="Tratados de matemáticas con dedicatoria del decano.")
+        self.add_hot("Maceta", (60, 650, 150, 50), area=(30, 450, 190, 250), vacio="Un helecho bien cuidado. Tierra limpia.")
+
+    def spawn_al_volver(self):
+        return "fin"
+
+    def al_entrar(self):
+        if "h3" not in self.engine.visitadas:
+            self.engine.visitadas.add("h3")
+            self.engine.dialogue.load_sequence([
+                {"speaker": "Patrick Jane", "text": "La habitación privada del decano. Examina cada rincón.", "avatar": "patrick_jane"}])
+
+
+# ---------------------------------------------------------------------------
+#  UNIVERSIDAD Y DESPACHO DEL DECANO (escenarios nuevos)
+# ---------------------------------------------------------------------------
+class UniversityScene(ExplorableScene):
+    """Fachada de la universidad: entrada al edificio, cancha y vuelta al mapa."""
+    PADRE = "mapa"
+
+    def __init__(self, engine):
+        bg, w = crear_fondo_ajustado(engine, "esena_universidad")
+        super().__init__(engine, "universidad", bg, w, floor=(560, 712), margen=(60, 60), smin=0.86)
+
+    def build(self):
+        self.spawn_default = (860, 650)
+        self.add_portal((700, 560, 320, 110), "universidad_pasillo", "Entrar al edificio de la universidad",
+                        spawn=(300, 650), sfx="puerta", flecha_dir="arriba")
+        self.add_portal((1560, 560, 150, 150), "universidad_cancha", "Ir a la cancha", spawn=(240, 640), flecha_dir="der")
+        self.add_portal((30, 560, 130, 150), "mapa", "Volver al mapa", flecha_dir="izq")
+        self.add_hot("Papelera", (470, 548, 70, 40), area=(475, 465, 60, 85), vacio="Vasos de café vacíos.")
+        self.add_hot("Papelera", (1195, 548, 70, 40), area=(1198, 465, 55, 85), clue="pista_universidad_papelera")
+        self.add_hot("Banco", (110, 545, 230, 40), area=(100, 490, 230, 60), vacio="Una chicle pegado y poco más.")
+        self.add_hot("Banco", (1350, 545, 200, 40), area=(1350, 470, 200, 80), vacio="Solo hojas secas bajo el banco.")
+        self.add_hot("Base del letrero", (60, 545, 330, 40), area=(60, 345, 340, 200), vacio="El letrero es de piedra maciza. Nada oculto.")
+
+    def al_entrar(self):
+        if "uni" not in self.engine.visitadas:
+            self.engine.visitadas.add("uni")
+            self.engine.dialogue.load_sequence([
+                {"speaker": "Patrick Jane", "text": "La universidad. Un lugar donde todo el mundo sabe algo y nadie dice nada.", "avatar": "patrick_jane"},
+                {"speaker": "Teresa Lisbon", "text": "Entra al edificio por las escaleras. La cancha queda a la derecha, {nombre}.", "avatar": "lisbon_seria"}])
+
+
+class UniversityHallScene(ExplorableScene):
+    PADRE = "universidad"
+
+    def __init__(self, engine):
+        bg, w = crear_fondo_ajustado(engine, "esena_universidad_pasillo")
+        super().__init__(engine, "universidad_pasillo", bg, w, floor=(520, 712), margen=(60, 60), smin=0.85)
+
+    def build(self):
+        self.spawn_default = (300, 650)
+        self.obstacles += [pygame.Rect(130, 575, 340, 40), pygame.Rect(30, 595, 95, 25),
+                           pygame.Rect(1695, 550, 90, 25), pygame.Rect(1800, 500, 223, 140)]
+        self.add_portal((30, 600, 170, 112), "universidad", "Salir al patio de la universidad", spawn=(860, 600), flecha_dir="izq")
+        self.add_portal((1380, 520, 130, 100), "despacho_decano", "Entrar al despacho del decano",
+                        spawn=(260, 650), sfx="puerta", flecha_dir="arriba")
+        self.add_hot("Casilleros", (1700, 640, 320, 72), area=(1805, 190, 218, 450), clue="pista_universidad_pasillo_apuntes")
+        self.add_hot("Bajo el banco", (130, 615, 340, 60), area=(125, 440, 345, 170), vacio="Un paraguas olvidado. Nada más.")
+        self.add_hot("Tablón de anuncios", (1520, 500, 200, 60), area=(1520, 180, 195, 220), vacio="Becas y horarios. Un anuncio es de esta semana, pero no dice nada útil.")
+        self.add_hot("Papelera", (1690, 560, 100, 50), area=(1695, 450, 90, 115), vacio="Papel de caramelo y apuntes tachados sin valor.")
+
+
+class UniversityCourtScene(ExplorableScene):
+    PADRE = "universidad"
+
+    def __init__(self, engine):
+        bg, w = crear_fondo_ajustado(engine, "esena_universidad_cancha")
+        super().__init__(engine, "universidad_cancha", bg, w, floor=(520, 712), margen=(60, 60), smin=0.86)
+
+    def build(self):
+        self.spawn_default = (240, 640)
+        self.obstacles += [pygame.Rect(20, 500, 100, 50), pygame.Rect(1965, 500, 100, 50)]
+        self.add_portal((60, 560, 120, 150), "universidad", "Volver al patio de la universidad", spawn=(1560, 640), flecha_dir="izq")
+        self.add_cont("papelera", 560, 575, 85, "Papelera", vacio="Botellas de agua vacías.")
+        self.add_cont("caja", 1500, 585, 70, "Caja de balones", vacio="Balones pinchados. Ninguna pista.")
+        self.add_cont("baul", 1000, 550, 70, "Bolsa del equipo", clue="pista_cancha_guante")
+        self.add_cont("caja_archivo", 1700, 625, 62, "Caja de marcadores", vacio="Cuadernos de anotaciones de partidos.")
+        self.add_cont("papelera", 1250, 645, 85, "Papelera", vacio="Cinta adhesiva usada.")
+
+
+class DeanOfficeScene(ExplorableScene):
+    PADRE = "universidad_pasillo"
+
+    def __init__(self, engine):
+        bg, w = crear_fondo_ajustado(engine, "esena_despacho_decano")
+        super().__init__(engine, "despacho_decano", bg, w, floor=(490, 712), margen=(60, 60), smin=0.88)
+
+    def build(self):
+        e = self.engine
+        self.spawn_default = (260, 650)
+        self.obstacles.append(pygame.Rect(850, 500, 550, 140))      # escritorio del decano
+        self.add_portal((20, 495, 170, 200), "universidad_pasillo", "Salir al pasillo de la universidad",
+                        spawn=(1440, 620), sfx="puerta", flecha_dir="izq")
+        self.add_hot("Escritorio del decano", (870, 645, 500, 60), area=(850, 400, 550, 240), clue="pista_despacho_agenda")
+        self.add_hot("Librería central", (500, 480, 200, 50), area=(490, 190, 210, 290), clue="pista_despacho_carta")
+        self.add_hot("Librería izquierda", (300, 480, 190, 50), area=(300, 190, 190, 290), vacio="Tratados de álgebra con el lomo gastado.")
+        self.add_hot("Librería", (700, 480, 100, 50), area=(690, 220, 110, 250), vacio="Libros de historia universitaria.")
+        self.add_hot("Reloj de pie", (800, 480, 100, 50), area=(815, 205, 65, 200), vacio="Marca las 23:48. Está parado desde hace días.")
+        self.add_hot("Librería derecha", (1500, 500, 170, 100), area=(1510, 130, 170, 400), vacio="Anuarios y diplomas enmarcados.")
+        self.add_hot("Maceta", (250, 490, 90, 50), area=(260, 365, 70, 125), vacio="Tierra húmeda. Nadie la tocó.")
+        d = self.add_npc(WalkingNPC(
+            e, "Dr. Derivada", e.derivada, 400, 780, 650,
+            ["Vaya, el señor Jane. Qué... inesperado. Revisaba unos papeles del decano.",
+             "Las matemáticas son simples, {nombre}: todo tiene solución. Salvo los curiosos.",
+             "¿Pruebas? Aquí solo hay libros y polvo. Siga buscando, detective."],
+            target_h=285, portrait="doctor_serio", pose="idle", speed=1.8))
+        d.frame_ticks = 8
+
+    def al_entrar(self):
+        if "decano" not in self.engine.visitadas:
+            self.engine.visitadas.add("decano")
+            self.engine.dialogue.load_sequence([
+                {"speaker": "Patrick Jane", "text": "El despacho del decano. Y no estamos solos: el Dr. Derivada ya estaba aquí.", "avatar": "patrick_picaro"},
+                {"speaker": "Teresa Lisbon (radio)", "text": "No lo acuses sin pruebas, {nombre}. Registra el despacho con cuidado.", "avatar": "lisbon_seria"}])
+
+
+# ---------------------------------------------------------------------------
+#  RESOLUCIÓN DEL CASO
+# ---------------------------------------------------------------------------
+class ResolutionScene(Scene):
+    mostrar_contador = True
+
+    def __init__(self, engine):
+        super().__init__(engine)
+        self.bg = (self.engine.assets.load_image("esenario_interrogatorio_cbi", (ANCHO, ALTO))
+                   or self.engine.assets.load_image("esenario_interrogatorio", (ANCHO, ALTO)))
+        self.final_img = self.engine.assets.load_image("caso_resuelto", (470, 470))
+        self.fase = "dialogo"
+        self.t = 0
+
+    def _secuencia(self):
+        e = self.engine
+        n = e.inventory.count()
+        seq = [
+            {"speaker": "Patrick Jane", "text": "Todas las piezas encajan, {nombre}. Que pase el Dr. Derivada.", "avatar": "patrick_jane"},
+            {"speaker": "Dr. Derivada", "text": "Esto es absurdo. Un asesor sin placa acusándome en mi propia universidad.", "avatar": "doctor_serio"},
+        ]
+        clave = ["evidencia_taza", "evidencia_adn", "pista_archivo_tarjeta", "pista_hospital_informe",
+                 "pista_investigacion_tablero", "evidencia_tubo_ensayo", "pista_pasillo_cables"]
+        usadas = [CLUES_POR_ID[i] for i in clave if e.inventory.has_item(i)][:4]
+        for k, c in enumerate(usadas):
+            if k % 2 == 0:
+                seq.append({"speaker": "Teresa Lisbon", "text": c["dato_lisbon"], "avatar": "lisbon_seria"})
+            else:
+                seq.append({"speaker": "Kim Cho", "text": c["dato_cho"], "avatar": "kim_cho"})
+        seq += [
+            {"speaker": "Dr. Derivada", "text": "Brillante, Sr. Jane. Una mente como la suya merecía un rival como yo... "
+             "pero en las matemáticas, tarde o temprano, todo deriva hacia el error.", "avatar": "dr_riendo"},
+            {"speaker": "Teresa Lisbon", "text": "Queda detenido, doctor. Tiene derecho a guardar silencio.", "avatar": "lisbon_pensando"},
+        ]
+        if n >= TOTAL_PISTAS:
+            seq.append({"speaker": "Patrick Jane", "text": "Ni una pista sin resolver. Caso cerrado, {nombre}.", "avatar": "patrick_picaro"})
+        else:
+            seq.append({"speaker": "Patrick Jane", "text": f"Faltaron {TOTAL_PISTAS - n} piezas, pero las que teníamos bastaron. Buen trabajo, {{nombre}}.",
+                        "avatar": "patrick_jane"})
+        return seq
+
+    def on_enter(self):
+        self.engine.take_spawn()
+        self.fase = "dialogo"
+        self.engine.dialogue.load_sequence(self._secuencia(), on_end=self._terminar)
+
+    def _terminar(self):
+        self.fase = "final"
+        self.engine.progreso["caso_resuelto"] = True
+        self.engine.sfx("pista")
+        self.engine.guardar()
+
+    def handle_input(self, event):
+        if self.fase == "final" and event.type == pygame.KEYDOWN and event.key in (pygame.K_RETURN, pygame.K_KP_ENTER, pygame.K_SPACE, pygame.K_ESCAPE):
+            self.engine.change_scene("menu")
+        elif self.fase == "final" and event.type == pygame.MOUSEBUTTONDOWN:
+            self.engine.change_scene("menu")
+
+    def update(self):
+        self.t += 1
+
+    def render(self, screen):
+        e = self.engine
+        screen.fill((0, 0, 0))
+        if self.bg:
+            screen.blit(self.bg, (0, 0))
+        if self.fase == "dialogo":
+            y = 650
+            dd = e.dialogue.current_dialogue
+            if dd and dd["speaker"].startswith("Patrick") and e.patrick_habla.tiene("habla"):
+                e.patrick_habla.draw(screen, "habla", 1 + (self.t // 7) % 4, 420, y, ALTURA_JUGADOR, 0.95)
+            else:
+                e.patrick.draw(screen, "idle", 0, 420, y, ALTURA_JUGADOR, 0.95)
+            e.lisbon.draw(screen, "brazos", 0, 700, y, 280, 0.95)
+            e.cho.draw(screen, "quieto", 0, 960, y, 290, 0.95)
+            d = e.dialogue.current_dialogue
+            hab = bool(d and d["speaker"].startswith("Dr."))
+            est = ("burla" if d["avatar"] == "dr_riendo" else "habla") if hab else "idle"
+            e.derivada.draw(screen, est, self.t // 8, 1140, y, 285, 0.95)
+            if d and d["speaker"].startswith("Dr."):
+                av = e.assets.load_portrait(d["avatar"], (260, 260))
+                if av:
+                    pygame.draw.rect(screen, (220, 190, 130), (ANCHO - 330, 70, 270, 270), 3, border_radius=8)
+                    screen.blit(av, (ANCHO - 325, 75))
+        else:
+            sombra = pygame.Surface((ANCHO, ALTO), pygame.SRCALPHA)
+            sombra.fill((0, 0, 0, 190))
+            screen.blit(sombra, (0, 0))
+            if self.final_img:
+                screen.blit(self.final_img, (110, 125))
+            n = e.inventory.count()
+            rango = "Mentalista consumado" if n >= TOTAL_PISTAS else ("Investigador brillante" if n >= 10 else "Detective competente")
+            draw_text(screen, e.font_title, "CASO RESUELTO", (250, 214, 120), (650, 150))
+            draw_text(screen, e.font_big, f"Detective: {e.player_name}", (255, 255, 255), (650, 260))
+            draw_text(screen, e.font_big, f"Pistas: {n}/{TOTAL_PISTAS}", (255, 255, 255), (650, 310))
+            draw_text(screen, e.font_big, f"Rango: {rango}", (255, 230, 150), (650, 360))
+            if (self.t // 30) % 2 == 0:
+                draw_text(screen, e.font_med, "[Enter] Volver al menú principal", (200, 200, 210), (650, 470))
+
+
+# ---------------------------------------------------------------------------
+#  MENÚ PRINCIPAL, OPCIONES Y AYUDA
+# ---------------------------------------------------------------------------
+def validar_nombre(texto):
+    """Devuelve (nombre_valido, error). Vacío -> nombre por defecto."""
+    limpio = " ".join(texto.split())
+    limpio = "".join(ch for ch in limpio if ch.isalnum() or ch in " -_.'")
+    limpio = limpio[:16].strip()
+    if not limpio:
+        return NOMBRE_DEFECTO, None
+    if len(limpio) < 2:
+        return None, "El nombre debe tener al menos 2 caracteres."
+    return limpio, None
+
+
+class MenuScene(Scene):
+    def __init__(self, engine):
+        super().__init__(engine)
+        self.bg = self.engine.assets.load_image("portada_inicio", (ANCHO, ALTO))
+        if not self.bg:
+            self.bg = self.engine.assets.load_image("portada", (ANCHO, ALTO))
+        self.idle = [self.engine.assets.load_sprite(f"patrick_idle_{i}", "sprites") for i in range(1, 13)]
+        self.idle = [s for s in self.idle if s]
+        self.sel = 0
+        self.editando = False
+        self.buffer = ""
+        self.reemplazar = False
+        self.mensaje = ""
+        self.t = 0
+        self.rects = []
+
+    def filas(self):
+        e = self.engine
+        return [
+            ("continuar", "CONTINUAR PARTIDA", e.progreso["partida"]),
+            ("nueva", "NUEVA PARTIDA", True),
+            ("nombre", "", True),
+            ("opciones", "OPCIONES", True),
+            ("ayuda", "CONTROLES / AYUDA", True),
+            ("salir", "SALIR", True),
+        ]
+
+    def on_enter(self):
+        self.engine.take_spawn()
+        self.editando = False
+        self.mensaje = ""
+        self.sel = 0 if self.engine.progreso["partida"] else 1
+        self.engine.pantalla_menu = True
+
+    # --- nombre ---
+    def empezar_edicion(self):
+        self.editando = True
+        self.buffer = self.engine.player_name
+        self.reemplazar = True     # la primera letra escrita sustituye el nombre actual
+        self.mensaje = "Escribe tu nombre y pulsa [Enter]."
+        try:
+            pygame.key.start_text_input()
+        except Exception:
+            pass
+
+    def confirmar_nombre(self):
+        nombre, error = validar_nombre(self.buffer)
+        if error:
+            self.mensaje = error
+            self.engine.sfx("error")
+            return False
+        self.engine.player_name = nombre
+        self.engine.guardar()
+        self.editando = False
+        self.mensaje = f"Nombre guardado: {nombre}"
+        self.engine.sfx("click")
+        return True
+
+    def activar(self, ident):
+        e = self.engine
+        e.sfx("click")
+        if ident == "continuar":
+            e.continuar()
+        elif ident == "nueva":
+            e.nueva_partida()
+        elif ident == "nombre":
+            self.empezar_edicion()
+        elif ident == "opciones":
+            e.abrir_opciones("menu")
+        elif ident == "ayuda":
+            e.abrir_ayuda("menu")
+        elif ident == "salir":
+            e.salir = True
+
+    def handle_input(self, event):
+        filas = self.filas()
+        if self.editando:
+            if event.type == pygame.TEXTINPUT:
+                if self.reemplazar:
+                    self.buffer, self.reemplazar = "", False
+                if len(self.buffer) < 16:
+                    self.buffer += event.text
+            elif event.type == pygame.KEYDOWN:
+                if event.key == pygame.K_BACKSPACE:
+                    self.buffer = "" if self.reemplazar else self.buffer[:-1]
+                    self.reemplazar = False
+                elif event.key in (pygame.K_RETURN, pygame.K_KP_ENTER):
+                    self.confirmar_nombre()
+                elif event.key == pygame.K_ESCAPE:
+                    self.editando = False
+                    self.mensaje = ""
+            elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+                if not any(r.collidepoint(event.pos) for _, r in self.rects if _ == "nombre"):
+                    self.confirmar_nombre()
+            return
+        if event.type == pygame.KEYDOWN:
+            if event.key in (pygame.K_DOWN, pygame.K_s):
+                self.sel = (self.sel + 1) % len(filas)
+                while not filas[self.sel][2]:
+                    self.sel = (self.sel + 1) % len(filas)
+            elif event.key in (pygame.K_UP, pygame.K_w):
+                self.sel = (self.sel - 1) % len(filas)
+                while not filas[self.sel][2]:
+                    self.sel = (self.sel - 1) % len(filas)
+            elif event.key in (pygame.K_RETURN, pygame.K_KP_ENTER, pygame.K_SPACE):
+                if filas[self.sel][2]:
+                    self.activar(filas[self.sel][0])
+        elif event.type == pygame.MOUSEMOTION:
+            for i, (ident, r) in enumerate(self.rects):
+                if r.collidepoint(event.pos) and filas[i][2]:
+                    self.sel = i
+        elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            for i, (ident, r) in enumerate(self.rects):
+                if r.collidepoint(event.pos) and filas[i][2]:
+                    self.sel = i
+                    self.activar(ident)
+
+    def update(self):
+        self.t += 1
+
+    def render(self, screen):
+        e = self.engine
+        screen.fill((10, 10, 16))
+        if self.bg:
+            screen.blit(self.bg, (0, 0))
+        velo = pygame.Surface((ANCHO, ALTO), pygame.SRCALPHA)
+        velo.fill((6, 8, 14, 150))
+        screen.blit(velo, (0, 0))
+        # Patrick animado (hoja de reposo)
+        if self.idle:
+            fr = self.idle[(self.t // 8) % len(self.idle)]
+            h = 520
+            img = e.assets.scaled(fr, (int(fr.get_width() * h / fr.get_height()), h))
+            screen.blit(img, img.get_rect(midbottom=(260, ALTO - 30)))
+        self.rects = []
+        x, y0, w, h, sep = ANCHO // 2 + 40, 200, 480, 62, 78
+        for i, (ident, texto, ok) in enumerate(self.filas()):
+            r = pygame.Rect(x, y0 + i * sep, w, h)
+            self.rects.append((ident, r))
+            sel = (i == self.sel)
+            col = (60, 52, 30) if sel else (22, 24, 34)
+            borde = (250, 214, 120) if sel else (110, 100, 80)
+            if not ok:
+                col, borde = (22, 22, 28), (70, 70, 70)
+            draw_panel(screen, r, col, borde, 235, 10, 3 if sel else 2)
+            if ident == "nombre":
+                etiqueta = "NOMBRE:"
+                draw_text(screen, e.font_med, etiqueta, (230, 220, 190), (r.x + 18, r.y + 20))
+                campo = pygame.Rect(r.x + 130, r.y + 11, w - 150, 40)
+                pygame.draw.rect(screen, (245, 245, 235) if self.editando else (200, 200, 195), campo, border_radius=6)
+                pygame.draw.rect(screen, (30, 30, 30), campo, 2, border_radius=6)
+                txt = (self.buffer if self.editando else e.player_name)
+                if self.editando and (self.t // 25) % 2 == 0:
+                    txt += "|"
+                screen.blit(e.font_med.render(txt, True, (20, 20, 20)), (campo.x + 10, campo.y + 8))
+            else:
+                color = (255, 236, 160) if sel and ok else ((235, 235, 225) if ok else (110, 110, 110))
+                draw_text(screen, e.font_big, texto, color, (r.centerx, r.y + 12), center=True)
+        if self.mensaje:
+            draw_text(screen, e.font_small, self.mensaje, (255, 210, 140), (x, y0 + 6 * sep + 4))
+        draw_text(screen, e.font_tiny, "↑↓ / ratón: elegir   Enter: aceptar   F11: pantalla completa", (190, 190, 200), (ANCHO // 2 + 40, ALTO - 34))
+
+
+class OptionsScene(Scene):
+    def __init__(self, engine):
+        super().__init__(engine)
+        self.bg = self.engine.assets.load_image("portada_inicio", (ANCHO, ALTO))
+        self.sel = 0
+        self.rects = []
+
+    def filas(self):
+        f = [("musica", "Volumen de la música"), ("sfx", "Volumen de efectos"), ("texto", "Velocidad del texto"),
+             ("pantalla", "Pantalla completa"), ("ayuda", "Controles y ayuda")]
+        if self.engine.opciones_volver != "menu":
+            f.append(("menu", "Guardar y salir al menú"))
+        f.append(("volver", "Volver"))
+        return f
+
+    def on_enter(self):
+        self.engine.take_spawn()
+        self.sel = 0
+
+    def cambiar(self, ident, d):
+        e = self.engine
+        o = e.options
+        if ident == "musica":
+            o["musica"] = round(clamp(o["musica"] + 0.1 * d, 0.0, 1.0), 2)
+        elif ident == "sfx":
+            o["sfx"] = round(clamp(o["sfx"] + 0.1 * d, 0.0, 1.0), 2)
+            e.sfx("click")
+        elif ident == "texto":
+            o["velocidad_texto"] = (o["velocidad_texto"] + d) % len(VELOCIDADES_TEXTO)
+        elif ident == "pantalla":
+            o["pantalla_completa"] = not o["pantalla_completa"]
+        e.aplicar_opciones()
+        e.guardar()
+
+    def activar(self, ident):
+        e = self.engine
+        if ident in ("musica", "sfx", "texto", "pantalla"):
+            self.cambiar(ident, 1)
+        elif ident == "ayuda":
+            e.abrir_ayuda("opciones")
+        elif ident == "menu":
+            e.guardar()
+            e.change_scene("menu")
+        elif ident == "volver":
+            e.cerrar_opciones()
+
+    def handle_input(self, event):
+        filas = self.filas()
+        if event.type == pygame.KEYDOWN:
+            if event.key == pygame.K_ESCAPE:
+                self.engine.cerrar_opciones()
+            elif event.key in (pygame.K_DOWN, pygame.K_s):
+                self.sel = (self.sel + 1) % len(filas)
+            elif event.key in (pygame.K_UP, pygame.K_w):
+                self.sel = (self.sel - 1) % len(filas)
+            elif event.key in (pygame.K_LEFT, pygame.K_a):
+                self.cambiar(filas[self.sel][0], -1)
+            elif event.key in (pygame.K_RIGHT, pygame.K_d):
+                self.cambiar(filas[self.sel][0], 1)
+            elif event.key in (pygame.K_RETURN, pygame.K_KP_ENTER, pygame.K_SPACE):
+                self.activar(filas[self.sel][0])
+        elif event.type == pygame.MOUSEMOTION:
+            for i, (ident, r) in enumerate(self.rects):
+                if r.collidepoint(event.pos):
+                    self.sel = i
+        elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            for i, (ident, r) in enumerate(self.rects):
+                if r.collidepoint(event.pos):
+                    self.sel = i
+                    if ident in ("musica", "sfx"):
+                        barra = pygame.Rect(r.x + 330, r.y + 20, 220, 22)
+                        if barra.inflate(20, 20).collidepoint(event.pos):
+                            self.engine.options[ident] = round(clamp((event.pos[0] - barra.x) / barra.width, 0, 1), 2)
+                            self.engine.aplicar_opciones()
+                            self.engine.guardar()
+                            return
+                    self.activar(ident)
+
+    def render(self, screen):
+        e = self.engine
+        screen.fill((10, 10, 16))
+        if self.bg:
+            screen.blit(self.bg, (0, 0))
+        velo = pygame.Surface((ANCHO, ALTO), pygame.SRCALPHA)
+        velo.fill((6, 8, 14, 200))
+        screen.blit(velo, (0, 0))
+        draw_text(screen, e.font_title, "OPCIONES", (250, 214, 120), (ANCHO // 2, 40), center=True)
+        self.rects = []
+        x, y0, w, h, sep = 300, 150, 680, 58, 70
+        for i, (ident, texto) in enumerate(self.filas()):
+            r = pygame.Rect(x, y0 + i * sep, w, h)
+            self.rects.append((ident, r))
+            sel = i == self.sel
+            draw_panel(screen, r, (60, 52, 30) if sel else (22, 24, 34), (250, 214, 120) if sel else (110, 100, 80), 235, 10, 3 if sel else 2)
+            draw_text(screen, e.font_med, texto, (255, 236, 160) if sel else (235, 235, 225), (r.x + 20, r.y + 17))
+            o = e.options
+            if ident in ("musica", "sfx"):
+                barra = pygame.Rect(r.x + 330, r.y + 20, 220, 22)
+                pygame.draw.rect(screen, (50, 50, 60), barra, border_radius=6)
+                pygame.draw.rect(screen, (250, 214, 120), (barra.x, barra.y, int(barra.width * o[ident]), barra.height), border_radius=6)
+                pygame.draw.rect(screen, (230, 230, 230), barra, 2, border_radius=6)
+                draw_text(screen, e.font_small, f"{int(o[ident] * 100)}%", (255, 255, 255), (barra.right + 14, r.y + 18))
+            elif ident == "texto":
+                draw_text(screen, e.font_med, "< " + VELOCIDADES_TEXTO[o["velocidad_texto"]][0] + " >", (255, 255, 255), (r.x + 330, r.y + 17))
+            elif ident == "pantalla":
+                draw_text(screen, e.font_med, "< " + ("Sí" if o["pantalla_completa"] else "No") + " >", (255, 255, 255), (r.x + 330, r.y + 17))
+        draw_text(screen, e.font_tiny, "↑↓ elegir   ←→ cambiar   Enter aceptar   Esc volver", (190, 190, 200), (ANCHO // 2, ALTO - 40), center=True)
+
+
+class HelpScene(Scene):
+    LINEAS = [
+        ("Movimiento", "WASD o flechas  ·  Shift para correr"),
+        ("Interactuar", "[E]  inspeccionar pistas, hablar con aliados, usar puertas y ascensores"),
+        ("Cuaderno de pistas", "[Z] o [Tab]  muestra las pistas descubiertas y su análisis"),
+        ("Mapa", "[M] o el icono del mapa  ·  [1]-[5] viajan a cada zona"),
+        ("Volver", "[O] regresa a la escena anterior  ·  [Esc] abre las opciones"),
+        ("Diálogos", "[E], [Espacio] o clic para avanzar el texto"),
+        ("Pantalla", "[F11] alterna pantalla completa"),
+        ("Objetivo", f"Reúne al menos {PISTAS_MINIMAS} de las {TOTAL_PISTAS} pistas y acusa al culpable en la sala de interrogatorios"),
+        ("Aliados", "Lisbon coordina y orienta; Cho analiza las pruebas y aporta datos forenses"),
+    ]
+
+    def __init__(self, engine):
+        super().__init__(engine)
+        self.bg = self.engine.assets.load_image("portada_inicio", (ANCHO, ALTO))
+
+    def on_enter(self):
+        self.engine.take_spawn()
+
+    def handle_input(self, event):
+        if event.type == pygame.KEYDOWN and event.key in (pygame.K_ESCAPE, pygame.K_RETURN, pygame.K_SPACE, pygame.K_e):
+            self.engine.cerrar_ayuda()
+        elif event.type == pygame.MOUSEBUTTONDOWN:
+            self.engine.cerrar_ayuda()
+
+    def render(self, screen):
+        e = self.engine
+        screen.fill((10, 10, 16))
+        if self.bg:
+            screen.blit(self.bg, (0, 0))
+        velo = pygame.Surface((ANCHO, ALTO), pygame.SRCALPHA)
+        velo.fill((6, 8, 14, 215))
+        screen.blit(velo, (0, 0))
+        draw_text(screen, e.font_title, "CONTROLES Y AYUDA", (250, 214, 120), (ANCHO // 2, 30), center=True)
+        y = 140
+        for titulo, texto in self.LINEAS:
+            draw_text(screen, e.font_med, titulo, (250, 214, 120), (120, y))
+            for j, l in enumerate(wrap_text(e.font_small, texto, 800)):
+                screen.blit(e.font_small.render(l, True, (235, 235, 230)), (360, y + 3 + j * 22))
+            y += 58
+        draw_text(screen, e.font_small, "[Esc] volver", (190, 190, 200), (ANCHO // 2, ALTO - 40), center=True)
+
+
+# ---------------------------------------------------------------------------
+#  MOTOR DEL JUEGO
+# ---------------------------------------------------------------------------
+class GameEngine:
+    def __init__(self):
+        pygame.init()
+        pygame.font.init()
+        self.save = SaveSystem()
+        self.data = self.save.load()
+        self.options = self.data["opciones"]
+        self.progreso = self.data["progreso"]
+        self.player_name = self.data["nombre"] or NOMBRE_DEFECTO
+        self._fullscreen = bool(self.options["pantalla_completa"])
+        _es_android = ("ANDROID_ARGUMENT" in os.environ) or hasattr(sys, "getandroidapilevel")
+        flags = pygame.SCALED | (pygame.FULLSCREEN if (self._fullscreen or _es_android) else 0)
+        self.screen = pygame.display.set_mode((ANCHO, ALTO), flags)
+        pygame.display.set_caption("El Mentalista: Deriva Fatal")
+        self.clock = pygame.time.Clock()
+        self.font_tiny = pygame.font.SysFont("Arial", 15)
+        self.font_small = pygame.font.SysFont("Arial", 18)
+        self.font_med = pygame.font.SysFont("Arial", 22, bold=True)
+        self.font_big = pygame.font.SysFont("Arial", 32, bold=True)
+        self.font_title = pygame.font.SysFont("Arial", 66, bold=True)
+        self.assets = AssetManager()
+        self.icons = UIIcons(self)
+        self.audio = AudioManager()
+        self.aplicar_opciones()
+        self.inventory = InventorySystem()
+        self.inventory.items = [p for p in self.progreso.get("pistas", []) if p in CLUES_POR_ID]
+        self.dialogue = DialogueEngine(self)
+        self.npc_dialogue = None          # compatibilidad con el prototipo (ya no se usa)
+        self.npc_dialogue_until = 0
+        self.visitadas = set()
+        self.spawn = None
+        self.escena_previa = None
+        self.opciones_volver = "menu"
+        self.ayuda_volver = "menu"
+        self.pantalla_menu = True
+        self.salir = False
+        self.toasts = []
+        self.notebook_open = False
+        self.nb_sel = 0
+        self.fade_t = 0
+        self.fade_len = 18
+        self.fade_banner = None
+        self._thumbs = {}
+        # --- controles tactiles (Android o "python main.py --touch") ---
+        self.touch = ("ANDROID_ARGUMENT" in os.environ) or hasattr(sys, "getandroidapilevel") or ("--touch" in sys.argv)
+        self.touch_dir = [0.0, 0.0]
+        self.touch_run = False
+        self._dedos = {}
+        self._touch_surf = None
+        self._crear_sprites()
+
+        self.scene_factories = {
+            "menu": MenuScene, "opciones": OptionsScene, "ayuda": HelpScene,
+            "cinematica": CinematicScene, "mapa": MapScene,
+            "oficina": OfficeScene, "pasillo_ascensores": HallScene, "sala_investigacion": InvestigationScene,
+            "archivo": ArchiveScene, "interrogatorio": InterrogationScene,
+            "biblioteca": LibraryScene, "laboratorio": LabScene,
+            "hospital": HospitalScene, "pasillo_hospital": HospitalCorridorScene,
+            "esena_hospital_2": HospitalInteriorScene, "esena_hospital_3": HospitalRoomScene3,
+            "resuelto": ResolutionScene,
+            "universidad": UniversityScene, "universidad_pasillo": UniversityHallScene,
+            "universidad_cancha": UniversityCourtScene, "despacho_decano": DeanOfficeScene,
+        }
+        self.aliases = {"library": "biblioteca", "lab": "laboratorio"}
+        self.scenes = {}
+        self.current_scene_key = "menu"
+        self.current_scene = self.get_scene("menu")
+        self.current_scene.on_enter()
+
+    # --- recursos ---
+    def _crear_sprites(self):
+        a = self.assets
+        self.patrick = SpriteSet(a, {
+            "idle": ["quieto_frente"],
+            "idle_espalda": ["caminar_espalda_1"],
+            "idle_lado": ["caminar_perfil_2"],
+            "frente": ["caminar_frente_1", "caminar_frente_2", "caminar_frente_3"],
+            "espalda": [f"caminar_espalda_{i}" for i in range(1, 8)],
+            "der": ["caminar_perfil_1", "caminar_perfil_2", "caminar_perfil_3", "caminar_perfil_4", "caminar_perfil_8"],
+            "correr": [f"patrick_correr_{i}" for i in range(1, 8)],
+        }, "sprites", ref=("idle", 0))
+        self.lisbon = SpriteSet(a, {
+            "idle": ["lisbon_s_frente_1"],
+            "frente": [f"lisbon_s_frente_{i}" for i in range(1, 5)],
+            "espalda": [f"lisbon_s_espalda_{i}" for i in range(1, 5)],
+            "der": [f"lisbon_s_der_{i}" for i in range(1, 5)],
+            "izq": [f"lisbon_s_izq_{i}" for i in range(1, 5)],
+            "libreta": ["lisbon_s_libreta"], "senala": ["lisbon_s_senala"], "brazos": ["lisbon_s_brazos"],
+        }, "sprites", ref=("idle", 0))
+        self.cho = SpriteSet(a, {
+            "idle": ["cho_quieto"], "quieto": ["cho_quieto"], "agachado": ["cho_agachado"],
+            "tablilla": ["cho_tablilla"], "linterna": ["cho_linterna"], "camina": ["cho_camina"],
+        }, "sprites", ref=("quieto", 0))
+        self.medico = SpriteSet(a, {
+            "idle": ["medico_s_frente_1"],
+            "frente": [f"medico_s_frente_{i}" for i in range(1, 5)],
+            "espalda": [f"medico_s_espalda_{i}" for i in range(1, 5)],
+            "der": [f"medico_s_der_{i}" for i in range(1, 5)],
+            "izq": [f"medico_s_izq_{i}" for i in range(1, 5)],
+        }, "sprites", ref=("idle", 0))
+        self.nieves = SpriteSet(a, {
+            "idle": ["nieves_quieto"],
+            "der": ["nieves_caminar_3", "nieves_caminar_4", "nieves_caminar_5", "nieves_perfil_3"],
+        }, "sprites", ref=("idle", 0))
+        # --- sprites nuevos (lienzo fijo: cada frame conserva su ancla, el paso no salta) ---
+        habla = SpriteSet(a, {"idle": ["patrick_hablar_1"], "habla": [f"patrick_hablar_{i}" for i in range(1, 7)]},
+                          "sprites", ref=("idle", 0), fijo=True)
+        self.patrick_habla = habla
+        nuevo = SpriteSet(a, {"idle": ["nieves_n_quieto"], "der": [f"nieves_n_der_{i}" for i in range(1, 7)]},
+                          "sprites", ref=("idle", 0), fijo=True)
+        if nuevo.frames:
+            self.nieves = nuevo
+        self.derivada = SpriteSet(a, {
+            "idle": ["derivada_quieto"],
+            "izq": [f"derivada_c_izq_{i}" for i in range(1, 9)],
+            "der": [f"derivada_c_der_{i}" for i in range(1, 9)],
+            "habla": [f"derivada_hablar_{i}" for i in range(1, 10)],
+            "burla": [f"derivada_burla_{i}" for i in range(1, 10)],
+        }, "sprites", ref=("idle", 0), fijo=True)
+
+    def get_scene(self, key):
+        key = self.aliases.get(key, key)
+        if key not in self.scenes:
+            self.scenes[key] = self.scene_factories[key](self)
+        return self.scenes[key]
+
+    # --- utilidades de estado ---
+    def fmt(self, texto):
+        return texto.replace("{nombre}", self.player_name)
+
+    def sfx(self, nombre):
+        self.audio.play(nombre)
+
+    def velocidad_texto(self):
+        return VELOCIDADES_TEXTO[self.options["velocidad_texto"]][1]
+
+    def aplicar_opciones(self):
+        self.audio.set_volumes(self.options["musica"], self.options["sfx"])
+        quiere = bool(self.options["pantalla_completa"])
+        if quiere != self._fullscreen:
+            try:
+                pygame.display.toggle_fullscreen()
+            except Exception:
+                pass
+            self._fullscreen = quiere
+
+    def bloqueado(self):
+        return self.dialogue.is_active or self.notebook_open or self.fade_t > self.fade_len
+
+    def take_spawn(self):
+        s, self.spawn = self.spawn, None
+        return s
+
+    def visitar(self, clave):
+        self.progreso["escena"] = clave
+        self.progreso["partida"] = True
+
+    def toast(self, titulo, sub=""):
+        self.toasts.append({"t": 0, "titulo": titulo, "sub": sub})
+        self.toasts = self.toasts[-3:]
+
+    def guardar(self):
+        self.progreso["pistas"] = list(self.inventory.items)
+        self.data = {"nombre": self.player_name, "opciones": self.options, "progreso": self.progreso}
+        self.save.save(self.data)
+
+    # --- flujo de partida ---
+    def change_scene(self, scene_key, spawn=None, banner=None):
+        scene_key = self.aliases.get(scene_key, scene_key)
+        if scene_key not in self.scene_factories:
+            return
+        self.escena_previa = self.current_scene_key
+        self.spawn = spawn
+        self.current_scene_key = scene_key
+        self.current_scene = self.get_scene(scene_key)
+        self.dialogue.queue = []
+        self.dialogue.is_active = False
+        self.dialogue.current_dialogue = None
+        self.dialogue.on_end = None
+        self.notebook_open = False
+        if banner:
+            self.fade_len, self.fade_t, self.fade_banner = 30, 30 + 45, banner
+        else:
+            self.fade_len, self.fade_t, self.fade_banner = 18, 18, None
+        self.pantalla_menu = scene_key in ("menu", "opciones", "ayuda")
+        self.current_scene.on_enter()
+
+    def nueva_partida(self):
+        self.inventory.clear()
+        self.visitadas.clear()
+        self.progreso.update({"partida": True, "pistas": [], "escena": "oficina", "caso_resuelto": False, "tutorial": False})
+        self.guardar()
+        self.change_scene("cinematica")
+
+    def continuar(self):
+        escena = self.progreso.get("escena", "oficina")
+        if escena not in self.scene_factories or escena in ("menu", "cinematica", "resuelto", "opciones", "ayuda", "mapa"):
+            escena = "oficina"
+        self.change_scene(escena)
+
+    def empezar_investigacion(self):
+        self.progreso["partida"] = True
+        self.change_scene("oficina")
+
+    def ir_a_interrogatorio(self):
+        if self.inventory.count() >= PISTAS_MINIMAS:
+            self.change_scene("interrogatorio")
+        else:
+            self.dialogue.load_sequence([{"speaker": "Teresa Lisbon (radio)", "text": f"Aún no, {{nombre}}. Solo tenemos {self.inventory.count()}/{PISTAS_MINIMAS} "
+                                          "pistas necesarias para presionar al sospechoso.", "avatar": "lisbon_seria"}])
+
+    def abrir_opciones(self, volver):
+        self.opciones_volver = volver
+        self.change_scene("opciones", spawn="mantener")
+
+    def cerrar_opciones(self):
+        destino = self.opciones_volver or "menu"
+        self.change_scene(destino, spawn="mantener")
+
+    def abrir_ayuda(self, volver):
+        self.ayuda_volver = volver
+        self.change_scene("ayuda", spawn="mantener")
+
+    def cerrar_ayuda(self):
+        self.change_scene(self.ayuda_volver or "menu", spawn="mantener")
+
+    # --- aliados y reacciones ---
+    def reaccion_aliado(self, d, scene):
+        ally = d["ally"]
+        presente = any(n.rol == ally for n in scene.npcs)
+        nombre = "Teresa Lisbon" if ally == "lisbon" else "Kim Cho"
+        return {"speaker": nombre + ("" if presente else " (radio)"), "text": d["reaccion"],
+                "avatar": "lisbon_seria" if ally == "lisbon" else "kim_cho"}
+
+    def _encontradas(self):
+        return [c for c in CLUES if self.inventory.has_item(c["id"])]
+
+    def dialogo_npc(self, npc):
+        if npc.rol == "lisbon":
+            return [self._lisbon(npc)]
+        if npc.rol == "cho":
+            return [self._cho(npc)]
+        texto = npc.lines[npc.line_index % len(npc.lines)] if npc.lines else "..."
+        npc.line_index += 1
+        return [{"speaker": npc.name, "text": texto, "avatar": npc.portrait}]
+
+    def _faltantes(self):
+        falt = [c for c in CLUES if not self.inventory.has_item(c["id"])]
+        lugares = []
+        for c in falt:
+            nombre = LUGARES.get(c["escena"], c["escena"])
+            if nombre not in lugares:
+                lugares.append(nombre)
+        return falt, lugares
+
+    def _lisbon(self, npc):
+        n = self.inventory.count()
+        found = self._encontradas()
+        k = npc.talk_count
+        if n == 0:
+            texto = "{nombre}, empieza por el mapa: biblioteca, laboratorio, hospital y este mismo edificio. Yo coordino desde aquí."
+        elif k % 2 == 0:
+            texto = found[(k // 2) % n]["dato_lisbon"]
+        else:
+            falt, lugares = self._faltantes()
+            if not falt:
+                texto = "Lo tenemos todo. Ve a la sala de interrogatorios y acusa al culpable, {nombre}."
+            elif n >= PISTAS_MINIMAS:
+                texto = f"Ya podemos presionar al sospechoso, pero aún nos falta revisar: {', '.join(lugares[:2])}."
+            else:
+                texto = f"Llevamos {n}/{PISTAS_MINIMAS} pistas mínimas. Todavía queda por revisar: {', '.join(lugares[:2])}."
+        return {"speaker": "Teresa Lisbon", "text": texto, "avatar": "lisbon_pensando" if k % 2 else "lisbon_seria"}
+
+    def _cho(self, npc):
+        n = self.inventory.count()
+        found = self._encontradas()
+        k = npc.talk_count
+        if n == 0:
+            texto = "Sin evidencia no hay laboratorio que valga. Tráeme algo que analizar, Jane."
+        elif k % 3 == 2:
+            texto = f"Llevo {n}/{TOTAL_PISTAS} muestras analizadas. Cada una nos acerca al mismo nombre."
+        else:
+            texto = found[k % n]["dato_cho"]
+        return {"speaker": "Kim Cho", "text": texto, "avatar": "kim_cho"}
+
+    # --- cuaderno de pistas ---
+    def imagen_pista(self, c, lado):
+        k = (c["id"], lado)
+        if k in self._thumbs:
+            return self._thumbs[k]
+        img = None
+        if c.get("inv"):
+            base = self.assets.load_image(c["inv"], None)
+            if base:
+                f = min(lado / base.get_width(), lado / base.get_height())
+                img = pygame.transform.smoothscale(base, (max(1, int(base.get_width() * f)), max(1, int(base.get_height() * f))))
+        if img is None:
+            img = self.icons.icono_pista(c["icono"], int(lado * 0.7))
+        self._thumbs[k] = img
+        return img
+
+    def _evento_cuaderno(self, event):
+        if event.type == pygame.KEYDOWN:
+            if event.key in (pygame.K_z, pygame.K_TAB, pygame.K_ESCAPE, pygame.K_e):
+                self.notebook_open = False
+            elif event.key in (pygame.K_DOWN, pygame.K_s):
+                self.nb_sel = (self.nb_sel + 1) % len(CLUES)
+            elif event.key in (pygame.K_UP, pygame.K_w):
+                self.nb_sel = (self.nb_sel - 1) % len(CLUES)
+        elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            if self.touch and not pygame.Rect(80, 40, 1120, 640).collidepoint(event.pos):
+                self.notebook_open = False      # tocar fuera del cuaderno lo cierra
+                return
+            for i in range(len(CLUES)):
+                if pygame.Rect(110, 128 + i * FILA_CUADERNO, 420, FILA_CUADERNO - 2).collidepoint(event.pos):
+                    self.nb_sel = i
+
+    def dibujar_cuaderno(self, screen):
+        sombra = pygame.Surface((ANCHO, ALTO), pygame.SRCALPHA)
+        sombra.fill((0, 0, 0, 170))
+        screen.blit(sombra, (0, 0))
+        draw_panel(screen, (80, 40, 1120, 640), (28, 24, 20), (220, 190, 130), 245, 14, 3)
+        draw_text(screen, self.font_big, f"Cuaderno de {self.player_name}", (250, 214, 120), (110, 60))
+        n = self.inventory.count()
+        draw_text(screen, self.font_med, f"Pistas {n}/{TOTAL_PISTAS}", (255, 255, 255), (1170, 70), right=True)
+        for i, c in enumerate(CLUES):
+            r = pygame.Rect(110, 128 + i * FILA_CUADERNO, 420, FILA_CUADERNO - 2)
+            hallada = self.inventory.has_item(c["id"])
+            if i == self.nb_sel:
+                pygame.draw.rect(screen, (80, 68, 36), r, border_radius=6)
+            pygame.draw.rect(screen, (90, 80, 60), r, 1, border_radius=6)
+            txt = c["nombre"] if hallada else "??? · " + LUGARES[c["escena"]]
+            if self.font_small.size(txt)[0] > 380:
+                while self.font_small.size(txt + "…")[0] > 380:
+                    txt = txt[:-1]
+                txt += "…"
+            screen.blit(self.font_small.render(txt, True, (240, 235, 220) if hallada else (120, 120, 120)), (r.x + 36, r.y + (r.h - 20) // 2))
+            pygame.draw.circle(screen, (110, 220, 130) if hallada else (80, 80, 80), (r.x + 16, r.centery), 7)
+        c = CLUES[self.nb_sel]
+        x = 570
+        if self.inventory.has_item(c["id"]):
+            img = self.imagen_pista(c, 190)
+            marco = pygame.Rect(x, 120, 200, 200)
+            pygame.draw.rect(screen, (240, 232, 210), marco, border_radius=6)
+            pygame.draw.rect(screen, (90, 70, 40), marco, 3, border_radius=6)
+            screen.blit(img, img.get_rect(center=marco.center))
+            draw_text(screen, self.font_med, c["nombre"], (255, 236, 160), (x + 220, 125))
+            draw_text(screen, self.font_small, "Lugar: " + LUGARES[c["escena"]], (190, 190, 200), (x + 220, 160))
+            y = 340
+            for etiqueta, texto, col in (("Jane", c["jane"], (240, 225, 180)), ("Lisbon", c["dato_lisbon"], (200, 215, 245)),
+                                         ("Cho", c["dato_cho"], (200, 240, 215))):
+                draw_text(screen, self.font_small, etiqueta + ":", col, (x, y))
+                for j, l in enumerate(wrap_text(self.font_small, self.fmt(texto), 540)[:3]):
+                    screen.blit(self.font_small.render(l, True, (235, 235, 230)), (x + 70, y + j * 22))
+                y += 86
+        else:
+            draw_text(screen, self.font_big, "Pista sin descubrir", (140, 140, 140), (x, 140))
+            draw_text(screen, self.font_small, "Lugar: " + LUGARES[c["escena"]], (190, 190, 200), (x, 200))
+            draw_text(screen, self.font_small, "Explora el escenario: busca destellos y signos ? / ! en el suelo.", (170, 170, 170), (x, 240))
+        draw_text(screen, self.font_tiny, "↑↓ elegir   [Z] / [Esc] cerrar", (180, 180, 190), (ANCHO // 2, 650), center=True)
+
+    # --- HUD / diálogo / avisos ---
+    def objetivo(self):
+        n = self.inventory.count()
+        if self.progreso.get("caso_resuelto"):
+            return "Caso resuelto"
+        if n < PISTAS_MINIMAS:
+            return f"Reúne {PISTAS_MINIMAS - n} pistas más para abrir el interrogatorio"
+        if n < TOTAL_PISTAS:
+            return "Ve al interrogatorio o sigue buscando pistas"
+        return "Acusa al culpable en la sala de interrogatorios"
+
+    def dibujar_hud(self, screen):
+        sc = self.current_scene
+        n = self.inventory.count()
+        r = pygame.Rect(ANCHO - 330, 12, 316, 66)
+        draw_panel(screen, r, (16, 16, 24), (200, 180, 120), 215, 8, 2)
+        draw_text(screen, self.font_med, f"Pistas: {n}/{TOTAL_PISTAS}", (255, 220, 100), (r.x + 14, r.y + 6))
+        barra = pygame.Rect(r.x + 14, r.y + 36, 288, 8)
+        pygame.draw.rect(screen, (50, 50, 60), barra, border_radius=4)
+        pygame.draw.rect(screen, (250, 214, 120), (barra.x, barra.y, int(barra.width * n / TOTAL_PISTAS), 8), border_radius=4)
+        corte = barra.x + int(barra.width * PISTAS_MINIMAS / TOTAL_PISTAS)
+        pygame.draw.line(screen, (255, 255, 255), (corte, barra.y - 3), (corte, barra.bottom + 3), 2)
+        txt = self.objetivo()
+        while self.font_tiny.size(txt)[0] > 288:
+            txt = txt[:-2]
+        screen.blit(self.font_tiny.render(txt, True, (210, 210, 220)), (r.x + 14, r.y + 47))
+        if sc.permite_hud:
+            nombre = LUGARES.get(self.current_scene_key, "")
+            draw_panel(screen, (14, 12, 420, 40), (16, 16, 24), (200, 180, 120), 215, 8, 2)
+            draw_text(screen, self.font_med, nombre, (255, 236, 160), (28, 20))
+            draw_text(screen, self.font_tiny, "[Z] Cuaderno   [M] Mapa   [O] Volver   [Esc] Opciones", (230, 230, 230), (80, ALTO - 24) if False else (28, 56))
+
+    def dibujar_dialogo(self, screen):
+        d = self.dialogue.current_dialogue
+        if not (self.dialogue.is_active and d):
+            return
+        box = pygame.Rect(40, ALTO - 190, ANCHO - 80, 160)
+        draw_panel(screen, box, (20, 20, 30), (220, 190, 130), 240, 12, 3)
+        av = self.assets.load_portrait(d.get("avatar", "secundario_asistente"), (112, 112))
+        if av:
+            screen.blit(av, (box.x + 18, box.y + 22))
+            pygame.draw.rect(screen, (220, 190, 130), (box.x + 18, box.y + 22, 112, 112), 2)
+        draw_text(screen, self.font_med, d["speaker"], (250, 210, 100), (box.x + 150, box.y + 14))
+        for i, l in enumerate(wrap_text(self.font_med, self.dialogue.texto_visible(), box.width - 190)[:3]):
+            screen.blit(self.font_med.render(l, True, (255, 255, 255)), (box.x + 150, box.y + 52 + i * 30))
+        if self.dialogue.chars >= len(d["text"]) and (pygame.time.get_ticks() // 400) % 2 == 0:
+            screen.blit(self.icons.tecla("E"), (box.right - 56, box.bottom - 48))
+
+    def dibujar_toasts(self, screen):
+        y = 92
+        for t in self.toasts:
+            a = min(1.0, t["t"] / 12) * min(1.0, (200 - t["t"]) / 20)
+            w = max(self.font_med.size(t["titulo"])[0], self.font_small.size(t["sub"])[0]) + 60
+            r = pygame.Rect(ANCHO // 2 - w // 2, int(y - 20 * (1 - min(1.0, t["t"] / 12))), w, 58)
+            if a > 0.5:
+                draw_panel(screen, r, (30, 60, 40), (120, 230, 150), int(240 * a), 10, 2)
+                draw_text(screen, self.font_med, t["titulo"], (255, 255, 255), (r.centerx, r.y + 6), center=True)
+                draw_text(screen, self.font_small, t["sub"], (190, 240, 200), (r.centerx, r.y + 32), center=True)
+            y += 66
+
+    def dibujar_fade(self, screen):
+        if self.fade_t <= 0:
+            return
+        if self.fade_t > self.fade_len:
+            alpha = 255
+        else:
+            alpha = int(255 * self.fade_t / self.fade_len)
+        velo = pygame.Surface((ANCHO, ALTO))
+        velo.fill((0, 0, 0))
+        velo.set_alpha(alpha)
+        screen.blit(velo, (0, 0))
+        if self.fade_banner and self.fade_t > self.fade_len // 2:
+            draw_text(screen, self.font_big, self.fade_banner, (255, 236, 160), (ANCHO // 2, ALTO // 2 - 20), center=True, shadow=False)
+
+    # --- controles tactiles ---
+    JOY_C, JOY_R = (170, ALTO - 150), 120
+    BOTONES_TOUCH = {   # tecla -> (centro, radio, etiqueta)
+        pygame.K_e: ((ANCHO - 120, ALTO - 150), 62, "E"),
+        pygame.K_z: ((ANCHO - 120, ALTO - 290), 40, "Z"),
+        pygame.K_m: ((ANCHO - 245, ALTO - 270), 40, "M"),
+        pygame.K_ESCAPE: ((ANCHO - 375, 36), 24, "II"),
+    }
+    RUN_TOUCH = ((ANCHO - 255, ALTO - 120), 44, "▶▶")
+
+    def _touch_activo(self):
+        return self.current_scene.permite_hud and not self.dialogue.is_active and not self.notebook_open
+
+    def _touch_en_control(self, pos):
+        if math.hypot(pos[0] - self.JOY_C[0], pos[1] - self.JOY_C[1]) < self.JOY_R + 40:
+            return True
+        for c, r, _t in list(self.BOTONES_TOUCH.values()) + [self.RUN_TOUCH]:
+            if math.hypot(pos[0] - c[0], pos[1] - c[1]) < r + 12:
+                return True
+        return False
+
+    def _touch_joy(self, pos):
+        dx, dy = pos[0] - self.JOY_C[0], pos[1] - self.JOY_C[1]
+        d = math.hypot(dx, dy)
+        if d < 18:
+            self.touch_dir = [0.0, 0.0]
+        else:
+            f = min(1.0, d / self.JOY_R)
+            self.touch_dir = [dx / d * f, dy / d * f]
+
+    def _touch_evento(self, event):
+        """Dedos -> joystick virtual y botones (E, Z, M, Esc, correr). Devuelve True si el evento se consume."""
+        t = event.type
+        if t == pygame.FINGERUP:
+            m = self._dedos.pop(event.finger_id, None)
+            if m == "joy":
+                self.touch_dir = [0.0, 0.0]
+            elif m == "run":
+                self.touch_run = False
+            return m is not None
+        if t in (pygame.FINGERDOWN, pygame.FINGERMOTION):
+            pos = (event.x * ANCHO, event.y * ALTO)
+            if not self._touch_activo():
+                return False
+            if t == pygame.FINGERMOTION:
+                if self._dedos.get(event.finger_id) == "joy":
+                    self._touch_joy(pos)
+                    return True
+                return False
+            if math.hypot(pos[0] - self.JOY_C[0], pos[1] - self.JOY_C[1]) < self.JOY_R + 40:
+                self._dedos[event.finger_id] = "joy"
+                self._touch_joy(pos)
+                return True
+            c, r, _t = self.RUN_TOUCH
+            if math.hypot(pos[0] - c[0], pos[1] - c[1]) < r + 12:
+                self._dedos[event.finger_id] = "run"
+                self.touch_run = True
+                return True
+            for tecla, (c, r, _t) in self.BOTONES_TOUCH.items():
+                if math.hypot(pos[0] - c[0], pos[1] - c[1]) < r + 12:
+                    self.procesar_evento(pygame.event.Event(pygame.KEYDOWN, key=tecla, mod=0, unicode=""))
+                    return True
+            return False
+        if t in (pygame.MOUSEBUTTONDOWN, pygame.MOUSEBUTTONUP, pygame.MOUSEMOTION):
+            # el toque tambien genera "clic": si cae sobre un control, no debe interactuar con el escenario
+            return self._touch_activo() and self._touch_en_control(event.pos)
+        return False
+
+    def dibujar_touch(self, screen):
+        if self._touch_surf is None:
+            surf = pygame.Surface((ANCHO, ALTO), pygame.SRCALPHA)
+            self._touch_surf = surf
+        # dibujo directo (sin superficie intermedia por fotograma)
+        c = self.JOY_C
+        base = pygame.Surface((self.JOY_R * 2, self.JOY_R * 2), pygame.SRCALPHA)
+        pygame.draw.circle(base, (20, 20, 30, 110), (self.JOY_R, self.JOY_R), self.JOY_R)
+        pygame.draw.circle(base, (250, 214, 120, 160), (self.JOY_R, self.JOY_R), self.JOY_R, 3)
+        screen.blit(base, (c[0] - self.JOY_R, c[1] - self.JOY_R))
+        kx, ky = c[0] + self.touch_dir[0] * self.JOY_R * 0.7, c[1] + self.touch_dir[1] * self.JOY_R * 0.7
+        pygame.draw.circle(screen, (250, 214, 120), (int(kx), int(ky)), 38)
+        pygame.draw.circle(screen, (60, 50, 20), (int(kx), int(ky)), 38, 3)
+        for centro, r, txt in list(self.BOTONES_TOUCH.values()) + [self.RUN_TOUCH]:
+            activo = txt == "▶▶" and self.touch_run
+            pygame.draw.circle(screen, (250, 214, 120) if activo else (30, 30, 42), centro, r)
+            pygame.draw.circle(screen, (250, 214, 120), centro, r, 3)
+            draw_text(screen, self.font_med if r < 50 else self.font_big, txt if txt != "▶▶" else ">>",
+                      (20, 20, 20) if activo else (255, 236, 160), (centro[0], centro[1] - (11 if r < 50 else 17)),
+                      shadow=False, center=True)
+
+    # --- bucle principal ---
+    def procesar_evento(self, event):
+        if self.fade_t > self.fade_len:
+            return
+        if self.touch and self._touch_evento(event):
+            return
+        if self.notebook_open:
+            self._evento_cuaderno(event)
+            return
+        if self.dialogue.is_active:
+            if (event.type == pygame.KEYDOWN and event.key in (pygame.K_e, pygame.K_SPACE, pygame.K_RETURN, pygame.K_KP_ENTER)) \
+                    or (event.type == pygame.MOUSEBUTTONDOWN and event.button == 1):
+                self.dialogue.avanzar()
+                self.sfx("click")
+            return
+        sc = self.current_scene
+        if event.type == pygame.KEYDOWN:
+            en_juego = sc.permite_hud or getattr(sc, "mostrar_contador", False)
+            if en_juego and event.key == pygame.K_ESCAPE and self.current_scene_key != "resuelto":
+                self.abrir_opciones(self.current_scene_key)
+                return
+            if sc.permite_hud and event.key in (pygame.K_z, pygame.K_TAB):
+                self.notebook_open = True
+                self.sfx("click")
+                return
+        sc.handle_input(event)
+
+    def update(self):
+        self.dialogue.update(self.velocidad_texto())
+        self.current_scene.update()
+        for t in self.toasts:
+            t["t"] += 1
+        self.toasts = [t for t in self.toasts if t["t"] < 200]
+        if self.fade_t > 0:
+            self.fade_t -= 1
+
+    def render(self):
+        self.current_scene.render(self.screen)
+        sc = self.current_scene
+        if (sc.permite_hud or getattr(sc, "mostrar_contador", False)) and self.current_scene_key != "resuelto":
+            self.dibujar_hud(self.screen)
+        elif self.current_scene_key == "resuelto":
+            pass
+        if self.touch and self.current_scene.permite_hud and not self.dialogue.is_active and not self.notebook_open:
+            self.dibujar_touch(self.screen)
+        self.dibujar_dialogo(self.screen)
+        if self.notebook_open:
+            self.dibujar_cuaderno(self.screen)
+        self.dibujar_toasts(self.screen)
+        self.dibujar_fade(self.screen)
+
+    def run(self):
+        running = True
+        while running and not self.salir:
+            self.clock.tick(FPS)
+            for event in pygame.event.get():
+                if event.type == pygame.QUIT:
+                    running = False
+                elif event.type == pygame.KEYDOWN and event.key == pygame.K_F11:
+                    self.options["pantalla_completa"] = not self.options["pantalla_completa"]
+                    self.aplicar_opciones()
+                    self.guardar()
+                else:
+                    self.procesar_evento(event)
+            self.update()
+            self.render()
+            pygame.display.flip()
+        if self.progreso.get("partida"):
+            self.guardar()
+        pygame.quit()
+        sys.exit()
+
+
+if __name__ == "__main__":
+    game = GameEngine()
+    game.run()
