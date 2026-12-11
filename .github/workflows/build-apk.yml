@@ -3,6 +3,8 @@ on:
   workflow_dispatch:
   push:
     branches: [main, master]
+permissions:
+  contents: write
 jobs:
   apk:
     runs-on: ubuntu-22.04
@@ -36,3 +38,9 @@ jobs:
         with:
           name: El-Mentalista-apk
           path: bin/*.apk
+      - name: Publicar en Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG=apk-${{ github.run_number }}
+          gh release create "$TAG" bin/*.apk --title "El Mentalista APK $TAG" --notes "APK de prueba (debug)"
