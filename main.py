@@ -3373,7 +3373,7 @@ class GameEngine:
                     self.procesar_evento(event)
             self.update()
             self.render()
-            if self.touch and self.assets.diag:
+            if (self.touch or "--diag" in sys.argv) and self.assets.diag:
                 try:
                     ext = pygame.image.get_extended()
                 except Exception:
