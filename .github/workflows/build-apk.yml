@@ -22,6 +22,9 @@ jobs:
           SDK=/usr/local/lib/android/sdk
           yes | $SDK/cmdline-tools/latest/bin/sdkmanager --licenses >/dev/null || true
           $SDK/cmdline-tools/latest/bin/sdkmanager "platforms;android-33" "build-tools;33.0.2"
+          mkdir -p $SDK/tools/bin
+          ln -sf $SDK/cmdline-tools/latest/bin/sdkmanager $SDK/tools/bin/sdkmanager
+          ln -sf $SDK/cmdline-tools/latest/bin/avdmanager $SDK/tools/bin/avdmanager
           sed -i "/^\[app\]/a android.sdk_path = $SDK\nandroid.skip_update = True" buildozer.spec
       - name: Construir APK
         run: buildozer -v android debug
