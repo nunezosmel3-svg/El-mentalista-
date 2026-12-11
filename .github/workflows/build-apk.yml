@@ -26,6 +26,10 @@ jobs:
           ln -sf $SDK/cmdline-tools/latest/bin/sdkmanager $SDK/tools/bin/sdkmanager
           ln -sf $SDK/cmdline-tools/latest/bin/avdmanager $SDK/tools/bin/avdmanager
           sed -i "/^\[app\]/a android.sdk_path = $SDK\nandroid.skip_update = True" buildozer.spec
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
       - name: Construir APK
         run: buildozer -v android debug
       - uses: actions/upload-artifact@v4
