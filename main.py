@@ -896,9 +896,49 @@ class Portal:
         self.flecha_dir = flecha_dir   # "arriba", "izq", "der" o None (comportamiento original)
 
 
+def dividir_hoja_dos_estados(hoja, umbral=40):
+    """Hoja con dos estados lado a lado (izquierda = cerrado, derecha = abierto) y fondo transparente.
+    Devuelve (cerrado, abierto): dos Surface independientes, recortadas y con la misma base y el mismo
+    centro horizontal del cuerpo cerrado, para que al abrirse el objeto no salte ni cambie de tamaño."""
+    masc = pygame.mask.from_surface(hoja, umbral)
+    cajas = sorted(masc.get_bounding_rects(), key=lambda r: r.x)
+    tramos = []
+    for r in cajas:
+        if r.w * r.h < 40:
+            continue
+        if tramos and r.x <= tramos[-1][1]:
+            tramos[-1][1] = max(tramos[-1][1], r.right)
+        else:
+            tramos.append([r.x, r.right])
+    ancho = hoja.get_width()
+    corte, mejor = ancho // 2, -1
+    for a, b in zip(tramos, tramos[1:]):
+        hueco, centro = b[0] - a[1], (a[1] + b[0]) // 2
+        if hueco > mejor and ancho * 0.25 < centro < ancho * 0.75:
+            mejor, corte = hueco, centro
+    mitades = []
+    for x0, x1 in ((0, corte), (corte, ancho)):
+        parte = hoja.subsurface(pygame.Rect(x0, 0, x1 - x0, hoja.get_height())).copy()
+        caja = parte.get_bounding_rect(umbral)
+        mitades.append(parte.subsurface(caja).copy() if caja.w and caja.h else parte)
+    cerrado, abierto = mitades
+    cx = cerrado.get_width() // 2
+    mitad = max(cx, abierto.get_width()) + 2
+    alto = max(cerrado.get_height(), abierto.get_height())
+    lienzos = []
+    for im, ancla_x in ((cerrado, cx), (abierto, abierto.get_width() // 2)):
+        lienzo = pygame.Surface((mitad * 2, alto), pygame.SRCALPHA)
+        lienzo.blit(im, (mitad - ancla_x, alto - im.get_height()))
+        lienzos.append(lienzo)
+    return lienzos[0], lienzos[1]
+
+
 class Escondite:
     """Lugar donde puede (o no) haber una pista: papelera, cajon, armario... o una zona del propio fondo.
-    Con sprite usa los pares esc_<tipo>_cerrado / esc_<tipo>_abierto (assets/03_escenografia/escondites)."""
+    Con sprite usa los pares esc_<tipo>_cerrado / esc_<tipo>_abierto (assets/03_escenografia/escondites);
+    si solo existe una hoja esc_<tipo>_hoja (dos estados lado a lado) la divide al cargar.
+    rect_visual: sprite anclado por midbottom. rect_colision: huella en el suelo. rect_interaccion: zona
+    donde se pulsa [E] (la huella ensanchada, no todo el PNG)."""
 
     def __init__(self, engine, nombre, zona, sprite=None, x=0, y=0, altura=None, clue=None, vacio=None, area=None):
         self.engine = engine
@@ -909,16 +949,26 @@ class Escondite:
         self.x, self.y = x, y
         self.img_c = self.img_a = None
         self.revisado = False
+        self.rect_visual = self.rect_colision = self.rect_interaccion = None
         if sprite:
             cerrado = engine.assets.load_sprite(f"esc_{sprite}_cerrado", "sprites")
             abierto = engine.assets.load_sprite(f"esc_{sprite}_abierto", "sprites")
+            if not cerrado:
+                hoja = engine.assets.load_image(f"esc_{sprite}_hoja", None, folder_hint="sprites")
+                if hoja:
+                    cerrado, abierto = dividir_hoja_dos_estados(hoja)
             if cerrado:
                 f = (altura or cerrado.get_height()) / cerrado.get_height()
                 tam = lambda im: (max(1, int(im.get_width() * f)), max(1, int(im.get_height() * f)))
-                self.img_c = pygame.transform.scale(cerrado, tam(cerrado))
-                self.img_a = pygame.transform.scale(abierto, tam(abierto)) if abierto else self.img_c
-                self.zona = pygame.Rect(x - self.img_c.get_width() // 2 - 10, y - 24, self.img_c.get_width() + 20, 44)
-                area = self.img_c.get_rect(midbottom=(x, y)).inflate(20, 20)
+                self.img_c = pygame.transform.scale(cerrado, tam(cerrado))      # pixel-art: sin suavizado
+                self.img_a = pygame.transform.scale(abierto, tam(cerrado)) if abierto else self.img_c
+                self.rect_visual = self.img_c.get_rect(midbottom=(x, y))
+                ancho_base = int(self.img_c.get_width() * 0.8)
+                self.rect_colision = pygame.Rect(0, 0, ancho_base, 18)
+                self.rect_colision.midbottom = (x, y + 4)
+                self.rect_interaccion = self.rect_colision.inflate(40, 20)
+                self.zona = pygame.Rect(self.rect_interaccion)
+                area = self.rect_visual.inflate(20, 20)
         self.area = pygame.Rect(area) if area else pygame.Rect(self.zona.x, self.zona.y - 140, self.zona.w, self.zona.h + 140)
 
     @property
@@ -930,7 +980,8 @@ class Escondite:
             return
         abierto = bool(self.clue) and self.engine.inventory.has_item(self.clue)
         img = self.img_a if abierto else self.img_c
-        screen.blit(img, (self.x - img.get_width() // 2 - cam, self.y - img.get_height()))
+        r = img.get_rect(midbottom=(int(self.x - cam), int(self.y)))
+        screen.blit(img, r)
 
 
 class Accion:
@@ -1161,8 +1212,7 @@ class ExplorableScene(Scene):
         if e.img_c is None:
             return e
         if bloquea:
-            w = int(e.ancho * 0.8)
-            self.obstacles.append(pygame.Rect(int(x - w / 2), int(y - 14), w, 18))
+            self.obstacles.append(pygame.Rect(e.rect_colision))
         return e
 
     def marcar_sutil(self, clue_id):
@@ -1537,8 +1587,9 @@ class ExplorableScene(Scene):
                 signo = ic.signo("!", (200, 40, 40)) if n.tiene_novedad() else ic.burbuja()
                 screen.blit(signo, (n.x - cam - signo.get_width() // 2, top - 54 + bob))
         if self.focus and self.focus[0] == "escondite":
-            z = self.focus[1].zona
-            screen.blit(ic.lupa(40), (z.centerx - cam - 20, z.top - 44 + bob))
+            esc = self.focus[1]
+            z = esc.rect_visual or esc.zona
+            screen.blit(ic.lupa(40), (z.centerx - cam - 20, max(6, z.top - 46) + bob))
             self.prompt = "Registrar: " + self.focus[1].nombre
         if self.focus and self.focus[0] in ("portal", "accion"):
             self.prompt = self.focus[1].etiqueta
@@ -1922,7 +1973,8 @@ class HallScene(ExplorableScene):
         self.add_prop("pista_huellas_b", 1560, 655, k=1.0, bloquea=False, decor=True)
         self.add_luz("luz_aplique_pared", 1120, 150, 150, 70)
         self.add_luz("luz_aplique_pared", 2190, 150, 150, 70)
-        self.add_cont("armario", 960, 525, 150, "Armario de mantenimiento", clue="pista_pasillo_cables")
+        self.add_cont("armario", 960, 525, 150, "Armario de mantenimiento", vacio="Fregonas, cubos y un cartel de «suelo mojado». Nada raro.")
+        self.add_cont("caja_electrica", 1700, 530, 125, "Caja de conexiones del ascensor", clue="pista_pasillo_cables", bloquea=False)
         self.marcar_sutil("pista_pasillo_huellas")
         self.add_cont("papelera", 1120, 645, 85, "Papelera", vacio="Vasos de café y un ticket de aparcamiento.")
         self.add_cont("caja_archivo", 2350, 615, 62, "Caja de cartón", vacio="Bombillas de repuesto. Nada más.")
@@ -1987,8 +2039,13 @@ class ArchiveScene(ExplorableScene):
                         spawn=(760, 620), banner="Piso 11 · Pasillo de ascensores", sfx="puerta", flecha_dir="arriba")
         self.add_hot("Casilleros", (490, 470, 290, 60), area=(480, 200, 300, 270),
                      vacio="Ropa de trabajo y un candado oxidado. Ninguna pista.")
-        self.add_hot("Estantería de carpetas", (800, 470, 290, 60), area=(800, 160, 290, 310), clue="pista_archivo_expediente")
-        self.add_hot("Baúl verde", (1125, 470, 100, 50), area=(1120, 400, 110, 70), clue="pista_archivo_tarjeta")
+        self.add_hot("Estantería de carpetas", (800, 470, 290, 60), area=(800, 160, 290, 310),
+                     vacio="Carpetas ordenadas por año. Ninguna fue movida últimamente.")
+        self.add_hot("Baúl verde", (1125, 470, 100, 50), area=(1120, 400, 110, 70), vacio="Uniformes viejos y naftalina.")
+        self.add_cont("fichero", 700, 560, 170, "Fichero de tarjetas", clue="pista_archivo_expediente")
+        self.add_cont("ladrillos", 1500, 530, 130, "Pared de ladrillos", clue="pista_archivo_tarjeta", bloquea=False)
+        self.add_cont("radiador", 1250, 495, 150, "Radiador oxidado", vacio="Frío y lleno de óxido. No calienta desde hace años.", bloquea=False)
+        self.add_cont("cajas_apiladas", 1760, 655, 170, "Cajas «Material viejo»", vacio="Facturas y cables enredados. Nada que nos sirva.")
         self.add_hot("Mesa de trabajo", (1270, 470, 350, 60), area=(1265, 290, 360, 180),
                      vacio="Una lámpara encendida y notas sin sentido. Alguien trabajó aquí hace poco.")
         self.add_hot("Cajas apiladas", (1620, 470, 80, 50), area=(1620, 350, 75, 120), vacio="Material de oficina viejo.")
@@ -2105,7 +2162,9 @@ class LibraryScene(ExplorableScene):
             target_h=280, portrait="secundario_nieves", pose="idle", speed=2.2))
         nieves.frame_ticks = 8       # paso acorde a la velocidad: ya no "patina" al caminar
         self.add_hot("Mesita con lámpara", (1450, 540, 170, 60), area=(1465, 440, 140, 110), clue="evidencia_taza")
-        self.add_hot("Sillones de lectura", (620, 540, 250, 55), area=(610, 440, 260, 110), clue="evidencia_notas_matematicas")
+        self.add_hot("Sillones de lectura", (620, 540, 250, 55), area=(610, 440, 260, 110),
+                     vacio="Entre los cojines, solo migas y un marcapáginas.")
+        self.add_cont("libro_hueco", 1150, 655, 70, "Libro de aspecto antiguo", clue="evidencia_notas_matematicas")
         self.add_hot("Chimenea", (60, 500, 80, 50), area=(0, 420, 100, 140), vacio="Cenizas frías. Alguien quemó papeles, pero ya no queda nada legible.")
         self.add_hot("Mesa de lectura", (120, 550, 260, 60), area=(110, 470, 270, 100), vacio="Libros de historia y una lupa olvidada.")
         self.add_hot("Escalera", (430, 545, 170, 50), area=(410, 320, 190, 220), vacio="Solo polvo en los peldaños.")
@@ -2127,7 +2186,13 @@ class LabScene(ExplorableScene):
         self.add_portal((40, 470, 140, 235), "oficina", "Volver a la oficina", spawn=(1300, 620))
         self.add_luz("luz_linterna_haz", 1080, 380, 300, 90)
         self.add_prop("mob_cajas_palet", 520, 560, k=1.2)
-        self.add_cont("caja", 790, 575, 70, "Caja de reactivos", clue="evidencia_tubo_ensayo")
+        self.add_cont("caja", 790, 575, 70, "Caja de reactivos", vacio="Reactivos sellados. Ninguno nos interesa.")
+        self.add_cont("frasco", 1330, 655, 70, "Frasco ámbar", clue="evidencia_tubo_ensayo")
+        self.add_cont("tabla_periodica", 835, 440, 100, "Tabla periódica", vacio="Alguien marcó el hafnio. Curioso, pero no es una prueba.", bloquea=False)
+        self.add_cont("nevera", 1800, 650, 100, "Nevera portátil", vacio="Muestras etiquetadas y hielo. Todo en regla.")
+        self.add_cont("centrifuga", 2050, 640, 85, "Centrífuga", vacio="Girada a mano hace poco, pero vacía.")
+        self.add_cont("balanza", 2300, 655, 110, "Balanza de precisión", vacio="Calibrada ayer. Sin residuos en el plato.")
+        self.add_cont("campana", 2600, 565, 130, "Campana extractora", vacio="Filtros nuevos. Nadie trabajó aquí con sustancias raras.")
         self.add_cont("baul", 1180, 615, 70, "Baúl metálico", vacio="Matraces vacíos y guantes viejos.")
         self.add_cont("papelera", 330, 625, 85, "Papelera", vacio="Papel de filtro usado.")
         self.add_cont("armario", 1500, 520, 150, "Armario", vacio="Bata de laboratorio y gafas de protección.")
@@ -2201,7 +2266,8 @@ class HospitalInteriorScene(ExplorableScene):
         self.spawn_default = (160, 620)
         self.add_portal((40, 440, 120, 265), "pasillo_hospital", "Volver al pasillo", spawn="fin")
         self.add_portal((self.world_w - 300, 440, 240, 265), "esena_hospital_3", "Entrar a la habitación privada", spawn=(160, 620))
-        self.add_hot("Carrito de monitor", (790, 500, 130, 60), area=(790, 357, 125, 145), clue="pista_hospital_informe")
+        self.add_hot("Carrito de monitor", (790, 500, 130, 60), area=(790, 357, 125, 145), vacio="El monitor marca valores normales. Sin notas.")
+        self.add_cont("botiquin", 1470, 470, 115, "Botiquín de pared", clue="pista_hospital_informe", bloquea=False)
         self.add_hot("Estantería de juguetes", (450, 500, 250, 50), area=(450, 330, 250, 170), vacio="Cubos de colores y un osito. Nada más.")
         self.add_hot("Cama con forma de barco", (920, 640, 330, 60), area=(920, 330, 330, 310), vacio="Sábanas limpias. Quien dormía aquí no dejó nada.")
         self.add_hot("Estante de cubos", (1520, 490, 260, 50), area=(1520, 310, 260, 180), vacio="Juguetes de madera. Ni rastro de papeles.")
@@ -2289,7 +2355,8 @@ class UniversityHallScene(ExplorableScene):
         self.add_portal((30, 600, 170, 112), "universidad", "Salir al patio de la universidad", spawn=(860, 600), flecha_dir="izq")
         self.add_portal((1380, 520, 130, 100), "despacho_decano", "Entrar al despacho del decano",
                         spawn=(260, 650), sfx="puerta", flecha_dir="arriba")
-        self.add_hot("Casilleros", (1700, 640, 320, 72), area=(1805, 190, 218, 450), clue="pista_universidad_pasillo_apuntes")
+        self.add_hot("Casilleros", (1700, 640, 320, 72), area=(1805, 190, 218, 450), vacio="Candados cerrados y pegatinas de equipos. Nada fuera de sitio.")
+        self.add_cont("locker", 900, 650, 240, "Casillero con candado", clue="pista_universidad_pasillo_apuntes")
         self.add_hot("Bajo el banco", (130, 615, 340, 60), area=(125, 440, 345, 170), vacio="Un paraguas olvidado. Nada más.")
         self.add_hot("Tablón de anuncios", (1520, 500, 200, 60), area=(1520, 180, 195, 220), vacio="Becas y horarios. Un anuncio es de esta semana, pero no dice nada útil.")
         self.add_hot("Papelera", (1690, 560, 100, 50), area=(1695, 450, 90, 115), vacio="Papel de caramelo y apuntes tachados sin valor.")
@@ -2326,11 +2393,12 @@ class DeanOfficeScene(ExplorableScene):
         self.obstacles.append(pygame.Rect(850, 500, 550, 140))      # escritorio del decano
         self.add_portal((20, 495, 170, 200), "universidad_pasillo", "Salir al pasillo de la universidad",
                         spawn=(1440, 620), sfx="puerta", flecha_dir="izq")
-        self.add_hot("Escritorio del decano", (870, 645, 500, 60), area=(850, 400, 550, 240), clue="pista_despacho_agenda")
-        self.add_hot("Librería central", (500, 480, 200, 50), area=(490, 190, 210, 290), clue="pista_despacho_carta")
+        self.add_hot("Escritorio del decano", (870, 645, 500, 60), area=(850, 400, 550, 240), vacio="Papeles en orden y un bolígrafo sin tinta.")
+        self.add_hot("Librería central", (500, 480, 200, 50), area=(490, 190, 210, 290), vacio="Tomos de cálculo. Ninguno parece abierto en meses.")
+        self.add_cont("globo", 1150, 660, 140, "Globo terráqueo", clue="pista_despacho_agenda")
         self.add_hot("Librería izquierda", (300, 480, 190, 50), area=(300, 190, 190, 290), vacio="Tratados de álgebra con el lomo gastado.")
         self.add_hot("Librería", (700, 480, 100, 50), area=(690, 220, 110, 250), vacio="Libros de historia universitaria.")
-        self.add_hot("Reloj de pie", (800, 480, 100, 50), area=(815, 205, 65, 200), vacio="Marca las 23:48. Está parado desde hace días.")
+        self.add_hot("Reloj de pie", (800, 480, 100, 50), area=(815, 205, 65, 200), clue="pista_despacho_carta")
         self.add_hot("Librería derecha", (1500, 500, 170, 100), area=(1510, 130, 170, 400), vacio="Anuarios y diplomas enmarcados.")
         self.add_hot("Maceta", (250, 490, 90, 50), area=(260, 365, 70, 125), vacio="Tierra húmeda. Nadie la tocó.")
         d = self.add_npc(WalkingNPC(
