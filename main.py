@@ -2895,6 +2895,20 @@ class GameEngine:
                           "sprites", ref=("idle", 0), fijo=True)
         if nuevo.frames:
             self.nieves = nuevo
+        # --- Patrick con los sprites nuevos (lienzo fijo; el viejo queda guardado en self.patrick_antiguo) ---
+        self.patrick_antiguo = self.patrick
+        _pn = [f"patrick_n_der_{i}" for i in range(1, 5)]
+        patrick_nuevo = SpriteSet(a, {
+            "idle": ["patrick_n_quieto_4"],
+            "idle_lado": ["patrick_n_quieto_1"],
+            "idle_espalda": ["patrick_n_espalda_2"],
+            "frente": _pn,
+            "espalda": ["patrick_n_espalda_1", "patrick_n_espalda_2", "patrick_n_espalda_3", "patrick_n_espalda_2"],
+            "der": _pn,
+            "correr": [f"patrick_n_correr_{i}" for i in range(1, 5)],
+        }, "sprites", ref=("idle", 0), fijo=True)
+        if patrick_nuevo.frames.get("idle") and patrick_nuevo.frames.get("der") and patrick_nuevo.frames.get("correr"):
+            self.patrick = patrick_nuevo
         self.derivada = SpriteSet(a, {
             "idle": ["derivada_quieto"],
             "izq": [f"derivada_c_izq_{i}" for i in range(1, 9)],
