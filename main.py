@@ -862,7 +862,9 @@ class Prop:
         if src:
             f = (altura / src.get_height()) if altura else k
             size = (max(1, int(src.get_width() * f)), max(1, int(src.get_height() * f)))
-            img = pygame.transform.scale(src, size)
+            # objetos nuevos (ob_*): al reducirlos se suavizan para que no pierdan detalle; el resto sigue en pixel-art
+            reducir = nombre.startswith("ob_") and f < 0.95
+            img = (pygame.transform.smoothscale if reducir else pygame.transform.scale)(src, size)
             self.img = pygame.transform.flip(img, True, False) if flip else img
         self.surf = None
 
@@ -966,6 +968,9 @@ class Escondite:
         if sprite:
             cerrado = engine.assets.load_sprite(f"esc_{sprite}_cerrado", "sprites")
             abierto = engine.assets.load_sprite(f"esc_{sprite}_abierto", "sprites")
+            if not cerrado:
+                cerrado = engine.assets.load_sprite(f"ob_{sprite}", "sprites")      # objetos de las hojas nuevas
+                abierto = None
             if not cerrado:
                 hoja = engine.assets.load_image(f"esc_{sprite}_hoja", None, folder_hint="sprites")
                 if hoja:
@@ -1175,15 +1180,28 @@ class ExplorableScene(Scene):
     def build(self):
         pass
 
-    def add_prop(self, nombre, x, y, k=ESCALA_PROPS, altura=None, bloquea=True, flip=False, decor=False):
+    def add_prop(self, nombre, x, y, k=ESCALA_PROPS, altura=None, bloquea=True, flip=False, decor=False, prof=20, col=0.85):
+        """prof = fondo (px) de la huella de colision en el suelo; col = fraccion del ancho del sprite que bloquea."""
         p = Prop(self.engine, nombre, x, y, k, altura, flip)
         if p.img is None:
             return p
         (self.decor if decor else self.props).append(p)
         if bloquea:
-            w = int(p.ancho * 0.85)
-            self.obstacles.append(pygame.Rect(int(x - w / 2), int(y - 16), w, 20))
+            w = int(p.ancho * col)
+            self.obstacles.append(pygame.Rect(int(x - w / 2), int(y - prof + 4), w, prof))
         return p
+
+    def add_muro_diagonal(self, x0, y0, x1, y1, lado="izq", paso=16):
+        """Colision para una pared en diagonal pintada en el fondo (de (x0,y0) a (x1,y1)): 'izq' bloquea hacia x=0
+        y 'der' hacia el borde derecho del mundo. Asi Patrick no atraviesa las paredes inclinadas."""
+        n = max(1, int(abs(y1 - y0) // paso))
+        for i in range(n + 1):
+            y = y0 + (y1 - y0) * i / n
+            x = x0 + (x1 - x0) * i / n
+            r = pygame.Rect(0, int(y), int(x), paso + 6) if lado == "izq" else \
+                pygame.Rect(int(x), int(y), int(self.world_w - x), paso + 6)
+            if r.width > 0:
+                self.obstacles.append(r)
 
     def add_cartel(self, texto, x, y, ancho=None, color=(30, 60, 90)):
         p = Prop(self.engine, "", x, y)
@@ -2016,10 +2034,24 @@ class InvestigationScene(ExplorableScene):
     PADRE = "pasillo_ascensores"
 
     def __init__(self, engine):
-        bg, w = crear_fondo_ajustado(engine, "esena_investigacion", stretch=1.3, espejo=2)
-        super().__init__(engine, "sala_investigacion", bg, w, floor=(585, 708), margen=(60, 60), smin=0.92)
+        bg, w = crear_fondo_ajustado(engine, "esena_investigacion_nueva", alternos=["esena_investigacion"])
+        super().__init__(engine, "sala_investigacion", bg, w, floor=(535, 708), margen=(60, 60), smin=0.92)
+
+    def build_objetos(self):
+        """Sala de investigacion (pasillo nuevo, vacio): objetos recortados de la hoja del sotano/investigacion."""
+        e = self.engine
+        self.spawn_default = (220, 650)
+        self.add_portal((20, 540, 150, 165), "pasillo_ascensores", "Salir al pasillo de ascensores", spawn=(1330, 640))
+        self.add_cont("s_escritorio", 370, 655, 150, "Escritorio", clue="evidencia_adn")
+        self.add_cont("s_tablero", 920, 665, 135, "Tablero de corcho", clue="pista_investigacion_tablero", bloquea=False)
+        self.add_cont("s_cajas_b", 1290, 660, 95, "Cajas de evidencias", vacio="Bolsas de evidencia vacías y etiquetadas.")
+        self.add_prop("ob_s_extintor", 1560, 548, altura=85, bloquea=False, decor=True)
+        self.add_npc(WalkingNPC(e, "Kim Cho", e.cho, 1480, 1480, 670, target_h=290,
+                                portrait="kim_cho", pose="tablilla", rol="cho"))
 
     def build(self):
+        self.build_objetos()       # fondo nuevo + objetos recortados. Lo que sigue es la version anterior (respaldo, ya no se ejecuta)
+        return
         e = self.engine
         self.spawn_default = (200, 650)
         self.add_portal((40, 585, 150, 123), "pasillo_ascensores", "Salir al pasillo de ascensores", spawn=(1330, 640))
@@ -2045,12 +2077,31 @@ class ArchiveScene(ExplorableScene):
         bg, w = crear_fondo_ajustado(engine, "esena_sotano")
         self.nuevo = bg is not None      # fondo nuevo del sotano; si falta, se usa el generado en codigo
         if self.nuevo:
-            super().__init__(engine, "archivo", bg, w, floor=(470, 712), margen=(60, 60), smin=0.84)
+            super().__init__(engine, "archivo", bg, w, floor=(472, 712), margen=(60, 60), smin=0.84)
         else:
             w = 2500
             super().__init__(engine, "archivo", fondo_archivo(w), w, floor=(450, 705), margen=(60, 60), smin=0.84)
 
+    def build_objetos(self):
+        """Sotano con fondo nuevo (vacio): objetos recortados de la hoja (casilleros, estanterias, tablero...)."""
+        e = self.engine
+        self.spawn_default = (330, 620)
+        self.add_portal((180, 470, 270, 120), "pasillo_ascensores", "Subir las escaleras al pasillo",
+                        spawn=(760, 620), banner="Piso 11 · Pasillo de ascensores", sfx="puerta", flecha_dir="arriba")
+        self.add_prop("ob_s_extintor", 490, 505, altura=80, bloquea=False, decor=True)
+        self.add_cont("s_lockers", 680, 528, 235, "Casilleros", vacio="Ropa de trabajo y un candado oxidado. Ninguna pista.")
+        self.add_cont("s_estanteria_a", 960, 528, 245, "Estantería de carpetas", clue="pista_archivo_expediente")
+        self.add_cont("s_estanteria_b", 1330, 528, 215, "Estantería de cajas", vacio="Cajas selladas con fecha de 2009.")
+        self.add_prop("ob_s_tablero", 1570, 372, altura=110, bloquea=False, decor=True)
+        self.add_cont("s_escritorio", 1570, 575, 190, "Mesa de trabajo", vacio="Una lámpara encendida y notas sin sentido. Alguien trabajó aquí hace poco.")
+        self.add_cont("s_papelera", 1790, 602, 90, "Papelera", clue="pista_archivo_tarjeta", bloquea=False)
+        self.add_cont("s_baul", 1960, 650, 65, "Baúl militar", vacio="Material de oficina viejo.")
+        self.add_npc(WalkingNPC(e, "Kim Cho", e.cho, 1100, 1100, 660, target_h=290,
+                                portrait="kim_cho", pose="linterna", rol="cho"))
+
     def build_nuevo(self):
+        self.build_objetos()       # fondo nuevo + objetos recortados. Lo que sigue es la version anterior (respaldo, ya no se ejecuta)
+        return
         e = self.engine
         self.spawn_default = (330, 620)
         self.add_portal((180, 470, 270, 120), "pasillo_ascensores", "Subir las escaleras al pasillo",
@@ -2156,9 +2207,48 @@ class LibraryScene(ExplorableScene):
 
     def __init__(self, engine):
         bg, w = crear_fondo_ajustado(engine, "esena_biblioteca")
-        super().__init__(engine, "biblioteca", bg, w, floor=(470, 705), margen=(60, 60), smin=0.85)
+        super().__init__(engine, "biblioteca", bg, w, floor=(522, 705), margen=(60, 60), smin=0.85)
+
+    def build_objetos(self):
+        """Biblioteca con fondo nuevo (vacio): objetos recortados de la hoja, cada uno con su colision."""
+        e = self.engine
+        self.spawn_default = (200, 640)
+        self.add_portal((40, 520, 140, 185), "oficina", "Volver a la oficina", spawn=(1300, 620))
+        self.add_luz("luz_ventana", 1080, 120, 300, 55)
+        # alfombras (sin colision)
+        self.add_prop("ob_b_alfombra_grande", 1100, 700, altura=190, bloquea=False, decor=True)
+        self.add_prop("ob_b_alfombra_larga", 330, 705, altura=90, bloquea=False, decor=True)
+        self.add_prop("ob_b_alfombra_b", 1960, 700, altura=105, bloquea=False, decor=True)
+        # zona de lectura izquierda
+        self.add_cont("b_sillon_a", 190, 615, 150, "Sillón de lectura", vacio="Entre los cojines, solo migas y un marcapáginas.")
+        self.add_cont("b_mesa_lectura", 320, 645, 125, "Mesita con lámpara", clue="evidencia_taza")
+        self.add_cont("b_sillon_b", 450, 615, 150, "Sillón de lectura", vacio="Entre los cojines, solo monedas sueltas.")
+        self.add_prop("ob_b_atizadores", 140, 560, altura=95, bloquea=False)
+        self.add_prop("ob_b_pantalla_chimenea", 60, 585, altura=75, bloquea=False)
+        self.add_prop("ob_b_puf_a", 650, 670, altura=70)
+        self.add_cont("b_libros_banco", 860, 600, 85, "Libros de aspecto antiguo", clue="evidencia_notas_matematicas", bloquea=False)
+        # centro: escritorio del bibliotecario
+        self.add_cont("b_escritorio", 1100, 620, 240, "Escritorio del bibliotecario", vacio="Fichas de préstamo. Ninguna sospechosa.")
+        # derecha
+        self.add_cont("b_globo", 1420, 585, 150, "Globo terráqueo", vacio="Gira sin ruido. Ningún país tiene un doble fondo.")
+        self.add_prop("ob_b_puf_b", 1330, 672, altura=70)
+        self.add_cont("b_reloj", 1570, 552, 255, "Reloj de pie", vacio="Marca las seis y diez. El péndulo no esconde nada.")
+        self.add_cont("b_busto", 1710, 568, 150, "Busto de mármol", vacio="Un busto de mármol. Pesa una tonelada y no oculta nada.")
+        self.add_cont("b_sillon_c", 1880, 615, 150, "Sillón de lectura", vacio="Entre los cojines, solo monedas sueltas.")
+        self.add_prop("ob_b_lampara", 2030, 600, altura=110)
+        self.add_hot("Chimenea", (60, 500, 80, 50), area=(0, 420, 100, 140), vacio="Cenizas frías. Alguien quemó papeles, pero ya no queda nada legible.")
+        self.add_hot("Escalera", (430, 545, 170, 50), area=(410, 320, 190, 220), vacio="Solo polvo en los peldaños.")
+        nieves = self.add_npc(WalkingNPC(
+            e, "Nieves", e.nieves, 900, 1700, 650,
+            ["¡Hola {nombre}! Estoy patrullando y buscando más pistas por aquí.",
+             "La hora de la muerte en el informe no coincide con la autopsia.",
+             "Acércate a las notas y a la taza y pulsa [E] para llevarlas al inventario."],
+            target_h=280, portrait="secundario_nieves", pose="idle", speed=2.2))
+        nieves.frame_ticks = 8
 
     def build(self):
+        self.build_objetos()       # fondo nuevo + objetos recortados. Lo que sigue es la version anterior (respaldo, ya no se ejecuta)
+        return
         e = self.engine
         self.spawn_default = (200, 620)
         self.add_portal((40, 470, 140, 235), "oficina", "Volver a la oficina", spawn=(1300, 620))
@@ -2191,9 +2281,25 @@ class LabScene(ExplorableScene):
 
     def __init__(self, engine):
         bg, w = crear_fondo_ajustado(engine, "esena_laboratorio", espejo=1)
-        super().__init__(engine, "laboratorio", bg, w, floor=(470, 705), margen=(60, 60), smin=0.85)
+        super().__init__(engine, "laboratorio", bg, w, floor=(492, 705), margen=(60, 60), smin=0.85)
+
+    def build_objetos(self):
+        """Laboratorio con fondo nuevo (vacio): objetos recortados de la hoja del laboratorio."""
+        e = self.engine
+        self.spawn_default = (200, 630)
+        self.add_portal((20, 490, 150, 215), "oficina", "Volver a la oficina", spawn=(1300, 620))
+        self.add_cont("l_tanque", 340, 592, 235, "Tanque de contención", vacio="Una silueta flotando en líquido azul. Mejor no mirarla mucho.")
+        self.add_cont("l_mesa_quimica", 640, 592, 165, "Mesa de química", clue="evidencia_tubo_ensayo", bloquea=False)
+        self.add_cont("l_escritorio_pc", 930, 600, 170, "Estación de análisis", vacio="Una red neuronal dibujada en pantalla. Nada que podamos usar.")
+        self.add_cont("l_mesa_incubadora", 1210, 600, 175, "Incubadora", vacio="Girada a mano hace poco, pero vacía.")
+        self.add_cont("l_brazo_robot", 1470, 596, 170, "Brazo robótico", vacio="Apagado. Ningún cajón, ningún doble fondo.")
+        self.add_cont("l_carro", 790, 672, 120, "Carro de instrumental", vacio="Probetas limpias y una caja sin etiquetar. Vacía.")
+        self.add_npc(WalkingNPC(e, "Kim Cho", e.cho, 1070, 1070, 650, target_h=290,
+                                portrait="kim_cho", pose="linterna", rol="cho"))
 
     def build(self):
+        self.build_objetos()       # fondo nuevo + objetos recortados. Lo que sigue es la version anterior (respaldo, ya no se ejecuta)
+        return
         e = self.engine
         self.spawn_default = (200, 620)
         self.add_portal((40, 470, 140, 235), "oficina", "Volver a la oficina", spawn=(1300, 620))
@@ -2270,9 +2376,31 @@ class HospitalInteriorScene(ExplorableScene):
 
     def __init__(self, engine):
         bg, w = crear_fondo_ajustado(engine, "esena_hospital_2")
-        super().__init__(engine, "esena_hospital_2", bg, w, floor=(440, 705), margen=(60, 60), smin=0.85)
+        super().__init__(engine, "esena_hospital_2", bg, w, floor=(458, 705), margen=(60, 60), smin=0.85)
+
+    def build_objetos(self):
+        """Pediatria con fondo nuevo (vacio): objetos recortados de la hoja infantil."""
+        self.spawn_default = (160, 620)
+        self.add_portal((40, 440, 120, 265), "pasillo_hospital", "Volver al pasillo", spawn="fin")
+        self.add_portal((self.world_w - 300, 440, 240, 265), "esena_hospital_3", "Entrar a la habitación privada", spawn=(1770, 650))
+        self.add_muro_diagonal(454, 463, 40, 660, "izq")
+        self.add_muro_diagonal(1969, 481, 2205, 717, "der")
+        self.add_prop("ob_p_alfombra_puzzle", 1450, 700, altura=150, bloquea=False, decor=True)
+        self.add_prop("ob_p_colchoneta_cojines", 540, 700, altura=105, bloquea=False, decor=True)
+        self.add_prop("ob_p_cuadro", 1020, 330, altura=105, bloquea=False, decor=True)
+        self.add_cont("p_librero_verde", 600, 528, 185, "Librería", vacio="Cuentos infantiles con las esquinas dobladas.")
+        self.add_cont("p_estante_lila", 810, 528, 165, "Estantería de juguetes", vacio="Cubos de colores y un osito. Nada más.")
+        self.add_cont("p_cama_barco", 1030, 612, 215, "Cama con forma de barco", vacio="Sábanas limpias. Quien dormía aquí no dejó nada.")
+        self.add_cont("p_mesita_monitor", 1260, 560, 150, "Mesita con monitor", vacio="Un monitor apagado y cajones sin llave. Vacíos.")
+        self.add_cont("p_estante_blanco", 1510, 528, 165, "Estante de cubos", vacio="Juguetes de madera. Ni rastro de papeles.")
+        self.add_cont("p_carro", 1770, 562, 190, "Carrito de monitor", clue="pista_hospital_informe", bloquea=False)
+        self.add_prop("ob_p_oso", 1450, 672, altura=95, bloquea=False)
+        self.add_prop("ob_p_camion", 1560, 690, altura=45, bloquea=False, decor=True)
+        self.add_prop("ob_p_taburete", 1160, 668, altura=80, bloquea=False)
 
     def build(self):
+        self.build_objetos()       # fondo nuevo + objetos recortados. Lo que sigue es la version anterior (respaldo, ya no se ejecuta)
+        return
         self.spawn_default = (160, 620)
         self.add_portal((40, 440, 120, 265), "pasillo_hospital", "Volver al pasillo", spawn="fin")
         self.add_portal((self.world_w - 300, 440, 240, 265), "esena_hospital_3", "Entrar a la habitación privada", spawn=(160, 620))
@@ -2297,9 +2425,30 @@ class HospitalRoomScene3(ExplorableScene):
 
     def __init__(self, engine):
         bg, w = crear_fondo_ajustado(engine, "esena_hospital_3")
-        super().__init__(engine, "esena_hospital_3", bg, w, floor=(445, 705), margen=(60, 60), smin=0.85)
+        super().__init__(engine, "esena_hospital_3", bg, w, floor=(468, 705), margen=(60, 60), smin=0.85)
+
+    def build_objetos(self):
+        """Habitacion privada 104 con fondo nuevo (vacio): objetos recortados de la hoja del hospital."""
+        self.spawn_default = (1770, 650)
+        self.add_portal((1760, 560, 190, 150), "esena_hospital_2", "Volver a pediatría", spawn="fin")
+        # paredes inclinadas y panel de cristal pintados en el fondo: colision para que no se atraviesen
+        self.add_muro_diagonal(300, 458, 40, 650, "izq")
+        self.add_muro_diagonal(1690, 470, 1990, 712, "der")
+        for i in range(7):
+            self.obstacles.append(pygame.Rect(1345 + i * 22, 505 + i * 22, 46, 24))
+        self.add_prop("ob_h_cabecera", 730, 398, altura=62, bloquea=False, decor=True)
+        self.add_prop("ob_h_tv", 1030, 340, altura=108, bloquea=False, decor=True)
+        self.add_cont("h_mesita_micro", 430, 545, 150, "Mesita con microondas", vacio="Un monitor viejo y un cajón vacío.")
+        self.add_cont("h_suero", 570, 585, 300, "Soporte de suero", vacio="Las bolsas están vacías. Alguien las cambió hace poco.")
+        self.add_cont("h_cama", 740, 612, 250, "Cama de hospital", vacio="Sábanas limpias. Quien dormía aquí no dejó nada.")
+        self.add_cont("h_rack_monitor", 920, 590, 280, "Monitor de constantes", vacio="La pantalla marca una línea plana. Está desconectado.")
+        self.add_cont("h_carro_bandeja", 1110, 620, 175, "Carrito con bandeja", clue="pista_hospital_vidrio", bloquea=False)
+        self.add_cont("h_escritorio", 1610, 552, 205, "Escritorio de la enfermera", vacio="Un monitor apagado y una taza vacía. Ningún papel.")
+        self.add_prop("ob_h_papelera", 360, 610, altura=62, bloquea=False)
 
     def build(self):
+        self.build_objetos()       # fondo nuevo + objetos recortados. Lo que sigue es la version anterior (respaldo, ya no se ejecuta)
+        return
         self.spawn_default = (160, 620)
         self.add_portal((40, 445, 120, 260), "esena_hospital_2", "Volver a pediatría", spawn="fin")
         self.add_hot("Bajo la cama", (740, 640, 350, 60), area=(735, 330, 350, 310), clue="pista_hospital_vidrio")

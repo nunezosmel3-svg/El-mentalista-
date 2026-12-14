@@ -34,3 +34,15 @@ NUEVOS SPRITES: assets/02_aliados/jane_hablar/ (Patrick hablando), assets/02_ali
 SPRITES SIN FONDO: assets/04_sprites_limpios/<personaje>/ (copias PNG con transparencia; tienen prioridad sobre los JPEG)
 ESCONDITES: assets/03_escenografia/escondites/esc_<tipo>_cerrado|abierto.png
 ASCENSORES: assets/03_escenografia/puertas_ascensores/ascensor_marco_*, ascensor_display_*, ascensor_boton_*
+
+
+=== RONDA 5 (fondos vacíos + objetos sueltos) - nada existente fue renombrado ni borrado ===
+FONDOS REEMPLAZADOS (los anteriores están en elementos/respaldo_reemplazados/): esena_biblioteca, esena_laboratorio,
+  esena_sotano, esena_hospital_2 (pediatría), esena_hospital_3 (habitación 104).
+FONDO NUEVO: fondos/esena_investigacion_nueva.jpeg (pasillo de investigación; la escena sala_investigacion lo usa).
+OBJETOS NUEVOS: assets/03_escenografia/objetos_escenarios/ob_<hoja>_<nombre>.png (113 recortes de tus 5 hojas:
+  h=hospital, b=biblioteca, s=sótano/investigación, p=pediatría, l=laboratorio).
+main.py: cada escena (LibraryScene, LabScene, ArchiveScene, InvestigationScene, HospitalInteriorScene, HospitalRoomScene3)
+  tiene un método nuevo build_objetos() que coloca los objetos con su colisión. El código anterior de build() se conserva
+  debajo (ya no se ejecuta). Nuevo en ExplorableScene: add_muro_diagonal() (colisión de paredes inclinadas) y los
+  parámetros opcionales prof/col en add_prop().
