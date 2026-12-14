@@ -4,11 +4,14 @@ import json
 import math
 import glob
 import array
+import gc
 import pygame
 from collections import deque
 
 # Asegurar que Python trabaje en la carpeta del script actual
 os.chdir(os.path.dirname(os.path.abspath(__file__)))
+
+gc.set_threshold(50000, 20, 20)      # recolector de basura menos frecuente: evita tirones
 
 ANCHO, ALTO = 1280, 720
 FPS = 60
@@ -1334,7 +1337,7 @@ class ExplorableScene(Scene):
             dx, dy = self.engine.touch_dir
         if not dx and not dy:
             return
-        vel = 4.0 * (1.8 if self.player_running else 1.0)
+        vel = 4.8 * (1.8 if self.player_running else 1.0)
         n = math.hypot(dx, dy)
         vx, vy = dx / n * vel, dy / n * vel * 0.75
         if dx > 0:
@@ -1908,8 +1911,8 @@ class OfficeScene(ExplorableScene):
         self.add_prop("mob_planta", 1180, 500, k=1.3)
         self.add_prop("mob_archivador_a", 1330, 500, k=1.3)
         self.add_prop("mob_archivador_b", 1420, 500, k=1.3)
-        self.add_prop("escena_marcador_3", 700, 650, k=1.2, bloquea=False, decor=True)
-        self.add_prop("escena_cinta_poste", 520, 615, k=1.2, bloquea=False, decor=True)
+        pass  # (quitado por exceso de objetos) self.add_prop("escena_marcador_3", 700, 650, k=1.2, bloquea=False, decor=True)
+        pass  # (quitado por exceso de objetos) self.add_prop("escena_cinta_poste", 520, 615, k=1.2, bloquea=False, decor=True)
         self.add_cartel("CBI · ASCENSORES", 1745, 150, 220)
         # Ascensor integrado en la pared lisa del fondo (antes: sprite con parche de pared en x=1790)
         # a = Prop(e, "ascensor_cerrado", 0, 0, 1.2).img ; b = Prop(e, "ascensor_abierto", 0, 0, 1.2).img
@@ -1917,9 +1920,9 @@ class OfficeScene(ExplorableScene):
                           "Piso 11 · Pasillo de ascensores")
         # escondites (las pistas ya no estan a la vista)
         self.add_cont("papelera", 790, 655, 85, "Papelera", clue="pista_oficina_sobre")
-        self.add_cont("caja_archivo", 520, 565, 62, "Caja de archivo", vacio="Solo facturas de papelería de hace dos años.")
+        pass  # (quitado por exceso de objetos) self.add_cont("caja_archivo", 520, 565, 62, "Caja de archivo", vacio="Solo facturas de papelería de hace dos años.")
         self.add_cont("armario", 1030, 505, 150, "Armario", vacio="Material de oficina. Ni rastro de sobres.")
-        self.add_cont("planta", 250, 520, 140, "Maceta", vacio="Tierra, una colilla y ninguna pista.")
+        pass  # (quitado por exceso de objetos) self.add_cont("planta", 250, 520, 140, "Maceta", vacio="Tierra, una colilla y ninguna pista.")
         self.add_npc(WalkingNPC(e, "Teresa Lisbon", e.lisbon, 900, 1380, 590, target_h=280,
                                 portrait="lisbon_seria", pose="idle", rol="lisbon", speed=0.9))
 
@@ -1981,9 +1984,9 @@ class HallScene(ExplorableScene):
         # mobiliario y escenografía con colisión
         self.add_prop("mob_planta", 1020, 492, k=1.2)
         self.add_prop("mob_archivador_a", 1640, 492, k=1.3)
-        self.add_prop("mob_archivador_b", 1730, 492, k=1.3)
-        self.add_prop("mob_planta", 2280, 492, k=1.2)
-        self.add_prop("cuerda_barrera", 1700, 560, k=1.2, bloquea=False, decor=True)
+        pass  # (quitado por exceso de objetos) self.add_prop("mob_archivador_b", 1730, 492, k=1.3)
+        pass  # (quitado por exceso de objetos) self.add_prop("mob_planta", 2280, 492, k=1.2)
+        pass  # (quitado por exceso de objetos) self.add_prop("cuerda_barrera", 1700, 560, k=1.2, bloquea=False, decor=True)
         self.add_prop("flecha_suelo_brillo", 1330, 600, k=0.8, bloquea=False, decor=True)
         self.add_prop("pista_huellas_b", 1560, 655, k=1.0, bloquea=False, decor=True)
         self.add_luz("luz_aplique_pared", 1120, 150, 150, 70)
@@ -2022,15 +2025,15 @@ class InvestigationScene(ExplorableScene):
         self.add_portal((40, 585, 150, 123), "pasillo_ascensores", "Salir al pasillo de ascensores", spawn=(1330, 640))
         self.add_cartel("SALA DE INVESTIGACIÓN", 560, 120, 300, (70, 50, 30))
         self.add_luz("luz_lampara_techo", 1050, 0, 260, 95, parpadeo=True)
-        self.add_prop("escena_cinta_poste", 760, 668, k=1.2, bloquea=False, decor=True)
-        self.add_prop("escena_marcador_1", 930, 690, k=1.1, bloquea=False, decor=True)
-        self.add_prop("escena_marcador_2", 1010, 698, k=1.1, bloquea=False, decor=True)
+        pass  # (quitado por exceso de objetos) self.add_prop("escena_cinta_poste", 760, 668, k=1.2, bloquea=False, decor=True)
+        pass  # (quitado por exceso de objetos) self.add_prop("escena_marcador_1", 930, 690, k=1.1, bloquea=False, decor=True)
+        pass  # (quitado por exceso de objetos) self.add_prop("escena_marcador_2", 1010, 698, k=1.1, bloquea=False, decor=True)
         self.add_cont("corcho", 360, 612, 150, "Tablero de corcho", clue="pista_investigacion_tablero", bloquea=False)
         self.add_cont("escritorio", 1180, 645, 120, "Escritorio", clue="evidencia_adn")
-        self.add_cont("archivador", 800, 640, 170, "Archivador", vacio="Expedientes antiguos sin relación con el caso.")
-        self.add_cont("papelera", 2000, 655, 85, "Papelera", vacio="Solo envoltorios de comida rápida.")
+        pass  # (quitado por exceso de objetos) self.add_cont("archivador", 800, 640, 170, "Archivador", vacio="Expedientes antiguos sin relación con el caso.")
+        pass  # (quitado por exceso de objetos) self.add_cont("papelera", 2000, 655, 85, "Papelera", vacio="Solo envoltorios de comida rápida.")
         self.add_cont("armario", 2600, 630, 150, "Armario", vacio="Chalecos y linternas. Nada escondido.")
-        self.add_cont("caja", 1700, 655, 70, "Caja de evidencias", vacio="Bolsas de evidencia vacías y etiquetadas.")
+        pass  # (quitado por exceso de objetos) self.add_cont("caja", 1700, 655, 70, "Caja de evidencias", vacio="Bolsas de evidencia vacías y etiquetadas.")
         self.add_npc(WalkingNPC(e, "Kim Cho", e.cho, 1500, 1500, 660, target_h=290,
                                 portrait="kim_cho", pose="tablilla", rol="cho"))
 
@@ -2187,7 +2190,7 @@ class LabScene(ExplorableScene):
     PADRE = "oficina"
 
     def __init__(self, engine):
-        bg, w = crear_fondo_ajustado(engine, "esena_laboratorio", espejo=3)
+        bg, w = crear_fondo_ajustado(engine, "esena_laboratorio", espejo=1)
         super().__init__(engine, "laboratorio", bg, w, floor=(470, 705), margen=(60, 60), smin=0.85)
 
     def build(self):
@@ -2201,9 +2204,9 @@ class LabScene(ExplorableScene):
         self.add_cont("balanza", 700, 455, 75, "Balanza de precisión", vacio="Calibrada ayer. Sin residuos en el plato.", bloquea=False)
         self.add_cont("centrifuga", 1230, 455, 70, "Centrífuga", vacio="Girada a mano hace poco, pero vacía.", bloquea=False)
         self.add_cont("baul", 1180, 615, 70, "Baúl metálico", vacio="Matraces vacíos y guantes viejos.")
-        self.add_cont("papelera", 330, 625, 85, "Papelera", vacio="Papel de filtro usado.")
+        pass  # (quitado por exceso de objetos) self.add_cont("papelera", 330, 625, 85, "Papelera", vacio="Papel de filtro usado.")
         self.add_cont("armario", 1500, 520, 150, "Armario", vacio="Bata de laboratorio y gafas de protección.")
-        self.add_cont("caja_archivo", 1020, 545, 62, "Caja de archivo", vacio="Informes de seguridad de 2015.")
+        pass  # (quitado por exceso de objetos) self.add_cont("caja_archivo", 1020, 545, 62, "Caja de archivo", vacio="Informes de seguridad de 2015.")
         self.add_npc(WalkingNPC(e, "Kim Cho", e.cho, 1050, 1050, 640, target_h=290,
                                 portrait="kim_cho", pose="linterna", rol="cho"))
 
@@ -2382,8 +2385,8 @@ class UniversityCourtScene(ExplorableScene):
         self.add_cont("papelera", 560, 575, 85, "Papelera", vacio="Botellas de agua vacías.")
         self.add_cont("caja", 1500, 585, 70, "Caja de balones", vacio="Balones pinchados. Ninguna pista.")
         self.add_cont("baul", 1000, 550, 70, "Bolsa del equipo", clue="pista_cancha_guante")
-        self.add_cont("caja_archivo", 1700, 625, 62, "Caja de marcadores", vacio="Cuadernos de anotaciones de partidos.")
-        self.add_cont("papelera", 1250, 645, 85, "Papelera", vacio="Cinta adhesiva usada.")
+        pass  # (quitado por exceso de objetos) self.add_cont("caja_archivo", 1700, 625, 62, "Caja de marcadores", vacio="Cuadernos de anotaciones de partidos.")
+        pass  # (quitado por exceso de objetos) self.add_cont("papelera", 1250, 645, 85, "Papelera", vacio="Cinta adhesiva usada.")
 
 
 class DeanOfficeScene(ExplorableScene):
@@ -2933,6 +2936,9 @@ class GameEngine:
     # --- recursos ---
     def _crear_sprites(self):
         a = self.assets
+        # si existen los sprites nuevos, no se cargan los antiguos (arranque mas rapido)
+        _nuevos_p = a.find_path("patrick_n_quieto_4", "sprites") is not None
+        _nuevos_n = a.find_path("nieves_n_quieto", "sprites") is not None
         self.patrick = SpriteSet(a, {
             "idle": ["quieto_frente"],
             "idle_espalda": ["caminar_espalda_1"],
@@ -2941,7 +2947,7 @@ class GameEngine:
             "espalda": [f"caminar_espalda_{i}" for i in range(1, 8)],
             "der": ["caminar_perfil_1", "caminar_perfil_2", "caminar_perfil_3", "caminar_perfil_4", "caminar_perfil_8"],
             "correr": [f"patrick_correr_{i}" for i in range(1, 8)],
-        }, "sprites", ref=("idle", 0))
+        } if not _nuevos_p else {}, "sprites", ref=("idle", 0))
         self.lisbon = SpriteSet(a, {
             "idle": ["lisbon_s_frente_1"],
             "frente": [f"lisbon_s_frente_{i}" for i in range(1, 5)],
@@ -2964,7 +2970,7 @@ class GameEngine:
         self.nieves = SpriteSet(a, {
             "idle": ["nieves_quieto"],
             "der": ["nieves_caminar_3", "nieves_caminar_4", "nieves_caminar_5", "nieves_perfil_3"],
-        }, "sprites", ref=("idle", 0))
+        } if not _nuevos_n else {}, "sprites", ref=("idle", 0))
         # --- sprites nuevos (lienzo fijo: cada frame conserva su ancla, el paso no salta) ---
         habla = SpriteSet(a, {"idle": ["patrick_hablar_1"], "habla": [f"patrick_hablar_{i}" for i in range(1, 7)]},
                           "sprites", ref=("idle", 0), fijo=True)
@@ -3469,7 +3475,7 @@ class GameEngine:
                     self.procesar_evento(event)
             self.update()
             self.render()
-            if (self.touch or "--diag" in sys.argv) and self.assets.diag:
+            if "--diag" in sys.argv and self.assets.diag:
                 try:
                     ext = pygame.image.get_extended()
                 except Exception:
