@@ -43,4 +43,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG=apk-${{ github.run_number }}
-          gh release create "$TAG" bin/*.apk --title "El Mentalista APK $TAG" --notes "APK de prueba (debug)"
+          gh release create "$TAG" bin/*.apk --title "El Mentalista APK $TAG" --notes "APK de prueba (debug) y version PC (zip)"
+          # version de PC: todo el proyecto sin .git, sin .buildozer, sin bin
+          cd "$GITHUB_WORKSPACE"
+          zip -qr -9 "El-Mentalista-version-PC.zip" . -x ".git/*" ".buildozer/*" "bin/*" "__pycache__/*" "*/__pycache__/*"
+          gh release upload "$TAG" "El-Mentalista-version-PC.zip"
