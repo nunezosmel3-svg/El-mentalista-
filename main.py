@@ -292,6 +292,11 @@ class AssetManager:
     # Retratos de burbuja nuevos: el nombre antiguo sigue funcionando y apunta al archivo nuevo
     ALIAS = {"lisbon_seria": "lisbon_seria_pixel", "lisbon_pensando": "lisbon_pensando_pixel",
              "kim_cho": "kim_cho_pixel"}
+    # Retratos de los personajes con sprites nuevos (los nombres antiguos siguen valiendo)
+    ALIAS.update({"lisbon_seria": "lisbon_n_seria", "lisbon_pensando": "lisbon_n_pensando",
+                  "kim_cho": "kim_cho_n", "doctor_serio": "derivada_n_serio", "dr_riendo": "derivada_n_riendo",
+                  "secundario_nieves": "nieves_x_retrato", "secundario_profesor": "profesor_n_retrato",
+                  "secundario_enfermera": "enfermera_n_retrato", "evidencia_taza": "evidencia_taza_n"})
 
     def __init__(self):
         self.images = {}
@@ -2239,7 +2244,7 @@ class LibraryScene(ExplorableScene):
         self.add_hot("Chimenea", (60, 500, 80, 50), area=(0, 420, 100, 140), vacio="Cenizas frías. Alguien quemó papeles, pero ya no queda nada legible.")
         self.add_hot("Escalera", (430, 545, 170, 50), area=(410, 320, 190, 220), vacio="Solo polvo en los peldaños.")
         nieves = self.add_npc(WalkingNPC(
-            e, "Nieves", e.nieves, 900, 1700, 650,
+            e, "Nathalia", e.nieves, 900, 1700, 650,
             ["¡Hola {nombre}! Estoy patrullando y buscando más pistas por aquí.",
              "La hora de la muerte en el informe no coincide con la autopsia.",
              "Acércate a las notas y a la taza y pulsa [E] para llevarlas al inventario."],
@@ -2258,7 +2263,7 @@ class LibraryScene(ExplorableScene):
         # self.add_prop("mob_planta", 420, 520, k=1.2)
         # self.add_prop("mob_planta", 1900, 520, k=1.2)
         nieves = self.add_npc(WalkingNPC(
-            e, "Nieves", e.nieves, 800, 1600, 600,
+            e, "Nathalia", e.nieves, 800, 1600, 600,
             ["¡Hola {nombre}! Estoy patrullando y buscando más pistas por aquí.",
              "La hora de la muerte en el informe no coincide con la autopsia.",
              "Acércate a las notas y a la taza y pulsa [E] para llevarlas al inventario."],
@@ -2397,6 +2402,15 @@ class HospitalInteriorScene(ExplorableScene):
         self.add_prop("ob_p_oso", 1450, 672, altura=95, bloquea=False)
         self.add_prop("ob_p_camion", 1560, 690, altura=45, bloquea=False, decor=True)
         self.add_prop("ob_p_taburete", 1160, 668, altura=80, bloquea=False)
+        e = self.engine
+        if e.enfermera.frames:
+            enf = self.add_npc(WalkingNPC(
+                e, "Enfermera Clara", e.enfermera, 700, 1150, 690,
+                ["Perdone, esta planta es solo para personal... ah, usted es el consultor.",
+                 "El carrito del monitor lo revisan cada noche. Esa noche alguien lo movió.",
+                 "Yo solo hago mi ronda. Pero hay un informe que no debería estar ahí."],
+                target_h=275, portrait="secundario_enfermera", pose="idle", speed=1.4))
+            enf.frame_ticks = 9
 
     def build(self):
         self.build_objetos()       # fondo nuevo + objetos recortados. Lo que sigue es la version anterior (respaldo, ya no se ejecuta)
@@ -2518,6 +2532,14 @@ class UniversityHallScene(ExplorableScene):
         self.add_hot("Bajo el banco", (130, 615, 340, 60), area=(125, 440, 345, 170), vacio="Un paraguas olvidado. Nada más.")
         self.add_hot("Tablón de anuncios", (1520, 500, 200, 60), area=(1520, 180, 195, 220), vacio="Becas y horarios. Un anuncio es de esta semana, pero no dice nada útil.")
         self.add_hot("Papelera", (1690, 560, 100, 50), area=(1695, 450, 90, 115), vacio="Papel de caramelo y apuntes tachados sin valor.")
+        _e = self.engine
+        if _e.profesor.frames:
+            self.add_npc(WalkingNPC(
+                _e, "Profesor Ortega", _e.profesor, 900, 1250, 660,
+                ["Ah, el detective. Disculpe el desorden, entrego notas esta semana.",
+                 "El Dr. Derivada era muy... puntual. Siempre cerraba su despacho a las once y cuarenta.",
+                 "Si busca apuntes, mire los casilleros. Los alumnos dejan de todo."],
+                target_h=270, portrait="secundario_profesor", pose="idle", speed=1.2))
 
 
 class UniversityCourtScene(ExplorableScene):
@@ -3148,6 +3170,54 @@ class GameEngine:
             "der": [f"derivada_c_der_{i}" for i in range(1, 9)],
             "habla": [f"derivada_hablar_{i}" for i in range(1, 10)],
             "burla": [f"derivada_burla_{i}" for i in range(1, 10)],
+        }, "sprites", ref=("idle", 0), fijo=True)
+        # --- personajes con sprites nuevos (lienzo fijo). Los anteriores quedan en self.*_antiguo ---
+        def _n(pref, est, cant):
+            return [f"{pref}_{est}_{i}" for i in range(1, cant + 1)]
+        self.cho_antiguo, self.lisbon_antiguo = self.cho, self.lisbon
+        self.derivada_antiguo, self.nieves_antiguo = self.derivada, self.nieves
+        _cho = SpriteSet(a, {
+            "idle": _n("cho_n", "quieto", 1), "quieto": _n("cho_n", "quieto", 1),
+            "agachado": _n("cho_n", "quieto", 1), "tablilla": ["cho_n_habla_1"], "linterna": ["cho_n_habla_4"],
+            "camina": _n("cho_n", "der", 6), "der": _n("cho_n", "der", 6),
+            "habla": _n("cho_n", "habla", 6), "enojado": _n("cho_n", "enojado", 4),
+            "nervioso": _n("cho_n", "nervioso", 4),
+        }, "sprites", ref=("quieto", 0), fijo=True)
+        if _cho.tiene("quieto") and _cho.tiene("der"):
+            self.cho = _cho
+        _lis = SpriteSet(a, {
+            "idle": _n("lisbon_n", "quieto", 1), "frente": _n("lisbon_n", "quieto", 1),
+            "espalda": _n("lisbon_n", "quieto", 1), "der": _n("lisbon_n", "der", 6),
+            "libreta": _n("lisbon_n", "libreta", 1), "senala": _n("lisbon_n", "senala", 1),
+            "brazos": _n("lisbon_n", "brazos", 1), "habla": _n("lisbon_n", "habla", 5),
+            "enojada": _n("lisbon_n", "enojada", 4),
+        }, "sprites", ref=("idle", 0), fijo=True)
+        if _lis.tiene("idle") and _lis.tiene("der"):
+            self.lisbon = _lis
+        _der = SpriteSet(a, {
+            "idle": _n("derivada_n", "quieto", 1), "der": _n("derivada_n", "der", 5),
+            "habla": _n("derivada_n", "habla", 5), "burla": _n("derivada_n", "burla", 3),
+            "enojado": _n("derivada_n", "enojado", 5), "nervioso": _n("derivada_n", "nervioso", 4),
+        }, "sprites", ref=("idle", 0), fijo=True)
+        if _der.tiene("idle") and _der.tiene("der"):
+            self.derivada = _der
+        _niv = SpriteSet(a, {
+            "idle": _n("nieves_x", "quieto", 1), "der": _n("nieves_x", "der", 8),
+            "habla": _n("nieves_x", "habla", 4), "enojada": _n("nieves_x", "enojada", 4),
+            "nerviosa": _n("nieves_x", "nerviosa", 4),
+        }, "sprites", ref=("idle", 0), fijo=True)
+        if _niv.tiene("idle") and _niv.tiene("der"):
+            self.nieves = _niv
+        # nuevos personajes: profesor (universidad) y enfermera (hospital)
+        self.profesor = SpriteSet(a, {
+            "idle": _n("profesor_n", "quieto", 1), "der": _n("profesor_n", "der", 8),
+            "habla": _n("profesor_n", "habla", 7), "enojado": _n("profesor_n", "enojado", 1),
+            "nervioso": _n("profesor_n", "nervioso", 1),
+        }, "sprites", ref=("idle", 0), fijo=True)
+        self.enfermera = SpriteSet(a, {
+            "idle": _n("enfermera_n", "quieto", 1), "der": _n("enfermera_n", "der", 8),
+            "habla": _n("enfermera_n", "habla", 6), "enojada": _n("enfermera_n", "enojada", 4),
+            "nerviosa": _n("enfermera_n", "nerviosa", 4),
         }, "sprites", ref=("idle", 0), fijo=True)
 
     def get_scene(self, key):

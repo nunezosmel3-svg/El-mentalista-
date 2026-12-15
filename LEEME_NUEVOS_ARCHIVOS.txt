@@ -46,3 +46,11 @@ main.py: cada escena (LibraryScene, LabScene, ArchiveScene, InvestigationScene, 
   tiene un método nuevo build_objetos() que coloca los objetos con su colisión. El código anterior de build() se conserva
   debajo (ya no se ejecuta). Nuevo en ExplorableScene: add_muro_diagonal() (colisión de paredes inclinadas) y los
   parámetros opcionales prof/col en add_prop().
+
+RONDA 6 - PERSONAJES NUEVOS
+- assets/02_aliados/personajes_nuevos/: sprites cho_n_*, derivada_n_*, lisbon_n_*, nieves_x_*, profesor_n_*, enfermera_n_* (estados quieto, habla, der, enojado/a, nervioso/a, burla, libreta, senala, brazos).
+- assets/01_personajes/retratos_nuevos/: retratos de dialogo (se activan con ALIAS en main.py; los nombres antiguos siguen funcionando).
+- inventory/evidencia_taza_n.png: nueva taza (la anterior sigue en la carpeta).
+- "Nieves" ahora se muestra como "Nathalia" (solo el texto en pantalla; los identificadores internos no cambian).
+- Nuevos NPC: Enfermera Clara (pediatria) y Profesor Ortega (pasillo de la universidad).
+- Los sprites antiguos quedan en GameEngine.cho_antiguo / lisbon_antiguo / derivada_antiguo / nieves_antiguo.
