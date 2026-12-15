@@ -54,3 +54,17 @@ RONDA 6 - PERSONAJES NUEVOS
 - "Nieves" ahora se muestra como "Nathalia" (solo el texto en pantalla; los identificadores internos no cambian).
 - Nuevos NPC: Enfermera Clara (pediatria) y Profesor Ortega (pasillo de la universidad).
 - Los sprites antiguos quedan en GameEngine.cho_antiguo / lisbon_antiguo / derivada_antiguo / nieves_antiguo.
+
+RONDA 7
+- Oficina: quitados el cajon (armario) y la planta; la papelera (con su pista) se movio a x=470.
+- Biblioteca: fondo nuevo (anterior en elementos/respaldo_reemplazados/esena_biblioteca_anterior2.jpeg).
+- Medico: sprites nuevos assets/02_aliados/personajes_nuevos/medico_n_* y retratos assets/01_personajes/retratos_nuevos/medico_n_*.
+- Pasillo de ascensores: caja electrica nueva (esc_caja_electrica_n_*) pegada a la pared (tuberia de techo a suelo).
+- Carta (pista_carta_n.png): se muestra a pantalla al encontrar la carta del despacho (assets/03_escenografia/pistas_escena).
+- Gato (gato_sentado_* / gato_camina_*): pasea por la biblioteca; pulsa [E] cerca.
+- Despacho del decano: fondo nuevo + objetos ob_d_* con colisiones (DeanOfficeScene.build_objetos).
+- Patrick: nuevo ciclo de caminar patrick_n2_der_1..12 (assets/02_aliados/jane_nuevo).
+- Cho ahora patrulla en todas las escenas. Sotano y laboratorio: muebles pegados a la pared.
+- Laboratorio: la pista del tubo de ensayo ahora esta escondida en el carro de instrumental (sin destellos).
+- Transiciones con banner (ascensores/escaleras): desvanecido pixelado.
+- Hospital: la habitacion privada (esena_hospital_3) es ahora la PRIMERA habitacion (puerta 103B del fondo del pasillo); pediatria esta en la puerta central.
