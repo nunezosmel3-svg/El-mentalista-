@@ -68,3 +68,13 @@ RONDA 7
 - Laboratorio: la pista del tubo de ensayo ahora esta escondida en el carro de instrumental (sin destellos).
 - Transiciones con banner (ascensores/escaleras): desvanecido pixelado.
 - Hospital: la habitacion privada (esena_hospital_3) es ahora la PRIMERA habitacion (puerta 103B del fondo del pasillo); pediatria esta en la puerta central.
+
+RONDA 8
+- Patrick: fondo blanco limpiado en patrick_n2_* y bordes claros quitados en patrick_n_*.
+- Caja electrica nueva: ahora en el sotano (pared, a la derecha de la puerta) y guarda la tarjeta de seguridad; el pasillo vuelve a su caja anterior.
+- Despacho: objetos rehechos a escala de Patrick y alineados; el globo vuelve a ser el animado (esc_globo_*).
+- Oficina: la papelera con la pista esta escondida junto a los archivadores (sin destellos).
+- Gato: retrato propio (assets/01_personajes/retratos_nuevos/gato_retrato.png).
+- Hospital: pediatria vuelve a ser la primera sala tras el pasillo; la habitacion privada se alcanza desde el fondo de pediatria.
+- Transiciones de ascensor/escalera: disolucion pixelada de salida + banner + disolucion de entrada.
+- Cancha: cartel en la universidad que indica la entrada, suelo ajustado y mensaje al entrar.

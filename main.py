@@ -51,7 +51,7 @@ LUGARES = {
 ZONAS_MAPA = [
     ("1", "Biblioteca", ["biblioteca"]),
     ("2", "Laboratorio", ["laboratorio"]),
-    ("3", "Hospital", ["hospital", "pasillo_hospital", "esena_hospital_3", "esena_hospital_2"]),
+    ("3", "Hospital", ["hospital", "pasillo_hospital", "esena_hospital_2", "esena_hospital_3"]),
     ("4", "Edificio principal", ["oficina", "pasillo_ascensores", "sala_investigacion"]),
     # --- zonas nuevas del mapa actualizado ---
     ("6", "Universidad", ["universidad", "universidad_pasillo", "universidad_cancha"]),
@@ -1493,6 +1493,10 @@ class ExplorableScene(Scene):
                                                    [{"speaker": "Teresa Lisbon", "text": msg, "avatar": "lisbon_seria"}])
                 return
         self.engine.sfx(p.sfx)
+        if p.banner:       # ascensor/escalera: primero se disuelve la escena actual (pixelado) y luego se cambia
+            self.engine.salida_t = self.engine.salida_len
+            self.engine.salida_args = (p.destino, p.spawn, p.banner)
+            return
         self.engine.change_scene(p.destino, spawn=p.spawn, banner=p.banner)
 
     def inspeccionar(self, c):
@@ -1944,7 +1948,8 @@ class OfficeScene(ExplorableScene):
         self.add_ascensor(1745, 442, "pasillo_ascensores", "Subir al pasillo de ascensores", (400, 610),
                           "Piso 11 · Pasillo de ascensores")
         # escondites (las pistas ya no estan a la vista)
-        self.add_cont("papelera", 470, 640, 85, "Papelera", clue="pista_oficina_sobre")   # movida (antes x=790)
+        self.add_cont("papelera", 1500, 478, 85, "Papelera", clue="pista_oficina_sobre", bloquea=False)   # escondida junto a los archivadores
+        self.marcar_sutil("pista_oficina_sobre")
         pass  # (quitado por exceso de objetos) self.add_cont("caja_archivo", 520, 565, 62, "Caja de archivo", vacio="Solo facturas de papelería de hace dos años.")
         pass  # (quitado a peticion) self.add_cont("armario", 1030, 505, 150, "Armario", vacio="Material de oficina. Ni rastro de sobres.")
         pass  # (quitado por exceso de objetos) self.add_cont("planta", 250, 520, 140, "Maceta", vacio="Tierra, una colilla y ninguna pista.")
@@ -2018,7 +2023,7 @@ class HallScene(ExplorableScene):
         self.add_luz("luz_aplique_pared", 2190, 150, 150, 70)
         self.add_cont("armario", 960, 525, 150, "Armario de mantenimiento", vacio="Fregonas, cubos y un cartel de «suelo mojado». Nada raro.")
         pass  # (reemplazada por la caja nueva) self.add_cont("caja_electrica", 2150, 530, 125, "Caja de conexiones del ascensor", clue="pista_pasillo_cables", bloquea=False)
-        self.add_cont("caja_electrica_n", 2100, 464, 470, "Caja de conexiones del ascensor", clue="pista_pasillo_cables", bloquea=False)
+        self.add_cont("caja_electrica", 2150, 530, 125, "Caja de conexiones del ascensor", clue="pista_pasillo_cables", bloquea=False)
         self.marcar_sutil("pista_pasillo_huellas")
         self.add_cont("papelera", 1120, 645, 85, "Papelera", vacio="Vasos de café y un ticket de aparcamiento.")
         self.add_cont("caja_archivo", 2350, 615, 62, "Caja de cartón", vacio="Bombillas de repuesto. Nada más.")
@@ -2102,7 +2107,8 @@ class ArchiveScene(ExplorableScene):
         self.add_cont("s_estanteria_b", 1330, 490, 215, "Estantería de cajas", vacio="Cajas selladas con fecha de 2009.")
         self.add_prop("ob_s_tablero", 1570, 305, altura=110, bloquea=False, decor=True)
         self.add_cont("s_escritorio", 1570, 508, 190, "Mesa de trabajo", vacio="Una lámpara encendida y notas sin sentido. Alguien trabajó aquí hace poco.")
-        self.add_cont("s_papelera", 1790, 602, 90, "Papelera", clue="pista_archivo_tarjeta", bloquea=False)
+        self.add_cont("s_papelera", 1790, 602, 90, "Papelera", vacio="Papeles triturados y un vaso roto. Nada útil.", bloquea=False)
+        self.add_cont("caja_electrica_n", 2075, 492, 400, "Caja de fusibles", clue="pista_archivo_tarjeta", bloquea=False)   # pegada a la pared, a la derecha de la puerta
         self.add_cont("s_baul", 1960, 650, 65, "Baúl militar", vacio="Material de oficina viejo.")
         self.add_npc(WalkingNPC(e, "Kim Cho", e.cho, 960, 1240, 660, target_h=290,
                                 portrait="kim_cho", pose="linterna", rol="cho", speed=1.0))
@@ -2250,7 +2256,7 @@ class LibraryScene(ExplorableScene):
             gato = self.add_npc(WalkingNPC(
                 e, "Gato", e.gato, 650, 1000, 690,
                 ["Miau.", "Miau, miau. (Parece que le gustas.)", "Se frota contra tu pierna y ronronea."],
-                target_h=46, portrait="secundario_asistente", pose="idle", speed=0.5))
+                target_h=46, portrait="gato_retrato", pose="idle", speed=0.5))
             gato.frame_ticks = 10
         nieves = self.add_npc(WalkingNPC(
             e, "Nathalia", e.nieves, 900, 1700, 650,
@@ -2374,9 +2380,8 @@ class HospitalCorridorScene(ExplorableScene):
     def build(self):
         self.spawn_default = (160, 620)
         self.add_portal((40, 470, 120, 235), "hospital", "Volver a la entrada del hospital", spawn="fin")
-        # la habitación privada es la PRIMERA habitación (puerta 103B, al fondo); pediatría queda en la puerta central
-        self.add_portal((self.world_w - 300, 470, 240, 235), "esena_hospital_3", "Entrar a la habitación privada", spawn=(1770, 650))
-        self.add_portal((470, 470, 130, 200), "esena_hospital_2", "Entrar a pediatría", spawn=(160, 620))
+        # pediatría es la primera sala (como estaba); la habitación privada se alcanza desde el fondo de pediatría
+        self.add_portal((self.world_w - 300, 470, 240, 235), "esena_hospital_2", "Entrar a pediatría", spawn=(160, 620))
 
     def spawn_al_volver(self):
         return "fin"
@@ -2398,7 +2403,7 @@ class HospitalInteriorScene(ExplorableScene):
     def build_objetos(self):
         """Pediatria con fondo nuevo (vacio): objetos recortados de la hoja infantil."""
         self.spawn_default = (160, 620)
-        self.add_portal((40, 440, 120, 265), "pasillo_hospital", "Volver al pasillo", spawn=(540, 640))
+        self.add_portal((40, 440, 120, 265), "pasillo_hospital", "Volver al pasillo", spawn="fin")
         self.add_portal((self.world_w - 300, 440, 240, 265), "esena_hospital_3", "Entrar a la habitación privada", spawn=(1770, 650))
         self.add_muro_diagonal(454, 463, 40, 660, "izq")
         self.add_muro_diagonal(1969, 481, 2205, 717, "der")
@@ -2447,7 +2452,7 @@ class HospitalInteriorScene(ExplorableScene):
 
 
 class HospitalRoomScene3(ExplorableScene):
-    PADRE = "pasillo_hospital"
+    PADRE = "esena_hospital_2"
 
     def __init__(self, engine):
         bg, w = crear_fondo_ajustado(engine, "esena_hospital_3")
@@ -2493,7 +2498,7 @@ class HospitalRoomScene3(ExplorableScene):
             if self.engine.escena_previa == "esena_hospital_2":
                 p.destino, p.etiqueta, p.spawn = "esena_hospital_2", "Volver a pediatría", "fin"
             else:
-                p.destino, p.etiqueta, p.spawn = "pasillo_hospital", "Salir al pasillo", (1750, 640)
+                p.destino, p.etiqueta, p.spawn = "esena_hospital_2", "Volver a pediatría", "fin"
         if "h3" not in self.engine.visitadas:
             self.engine.visitadas.add("h3")
             self.engine.dialogue.load_sequence([
@@ -2516,6 +2521,7 @@ class UniversityScene(ExplorableScene):
         self.add_portal((700, 560, 320, 110), "universidad_pasillo", "Entrar al edificio de la universidad",
                         spawn=(300, 650), sfx="puerta", flecha_dir="arriba")
         self.add_portal((1560, 560, 150, 150), "universidad_cancha", "Ir a la cancha", spawn=(240, 640), flecha_dir="der")
+        self.add_cartel("CANCHA  →", 1560, 500, 200, (30, 90, 60))      # indica la entrada a la cancha
         self.add_portal((30, 560, 130, 150), "mapa", "Volver al mapa", flecha_dir="izq")
         self.add_hot("Papelera", (470, 548, 70, 40), area=(475, 465, 60, 85), vacio="Vasos de café vacíos.")
         self.add_hot("Papelera", (1195, 548, 70, 40), area=(1198, 465, 55, 85), clue="pista_universidad_papelera")
@@ -2565,7 +2571,13 @@ class UniversityCourtScene(ExplorableScene):
 
     def __init__(self, engine):
         bg, w = crear_fondo_ajustado(engine, "esena_universidad_cancha")
-        super().__init__(engine, "universidad_cancha", bg, w, floor=(520, 712), margen=(60, 60), smin=0.86)
+        super().__init__(engine, "universidad_cancha", bg, w, floor=(470, 712), margen=(60, 60), smin=0.86)
+
+    def al_entrar(self):
+        if "cancha" not in self.engine.visitadas:
+            self.engine.visitadas.add("cancha")
+            self.engine.dialogue.load_sequence([
+                {"speaker": "Patrick Jane", "text": "La cancha de baloncesto. Alguien dejó una bolsa del equipo cerca de las gradas.", "avatar": "patrick_picaro"}])
 
     def build(self):
         self.spawn_default = (240, 640)
@@ -2592,21 +2604,21 @@ class DeanOfficeScene(ExplorableScene):
         self.obstacles += [pygame.Rect(0, 440, 190, 50), pygame.Rect(1480, 440, 220, 78)]
         self.add_portal((20, 495, 170, 200), "universidad_pasillo", "Salir al pasillo de la universidad",
                         spawn=(1440, 620), sfx="puerta", flecha_dir="izq")
-        # pared (sin colision)
+        # pared (sin colision), alineados sobre los muebles
         self.add_prop("ob_d_cartel", 95, 190, altura=55, bloquea=False, decor=True)
-        self.add_prop("ob_d_mapa", 330, 200, altura=95, bloquea=False, decor=True)
-        self.add_prop("ob_d_retrato_a", 480, 185, altura=85, bloquea=False, decor=True)
-        self.add_prop("ob_d_retrato_b", 640, 185, altura=85, bloquea=False, decor=True)
-        self.add_prop("ob_d_diploma_a", 800, 190, altura=55, bloquea=False, decor=True)
-        self.add_prop("ob_d_diploma_b", 880, 190, altura=50, bloquea=False, decor=True)
-        # muebles
-        self.add_cont("d_reloj", 260, 505, 250, "Reloj de pie", vacio="Marca las 23:48. Está parado desde hace días.")
-        self.add_cont("d_librero_grande", 560, 468, 255, "Librería central", clue="pista_despacho_carta", bloquea=False)
-        self.add_cont("d_librero_peq", 820, 455, 230, "Librería", vacio="Libros de historia universitaria.")
-        self.add_prop("ob_d_sillon", 1050, 565, altura=150, bloquea=False)
-        self.add_prop("ob_d_escritorio_completo", 1050, 625, altura=185, prof=70, col=0.9)
-        self.add_cont("d_globo", 1330, 590, 105, "Globo terráqueo", clue="pista_despacho_agenda")
-        self.add_cont("d_planta", 1560, 565, 150, "Maceta", vacio="Tierra húmeda. Nadie la tocó.")
+        self.add_prop("ob_d_mapa", 265, 150, altura=85, bloquea=False, decor=True)
+        self.add_prop("ob_d_retrato_a", 500, 150, altura=85, bloquea=False, decor=True)
+        self.add_prop("ob_d_retrato_b", 620, 150, altura=85, bloquea=False, decor=True)
+        self.add_prop("ob_d_diploma_a", 850, 150, altura=55, bloquea=False, decor=True)
+        self.add_prop("ob_d_diploma_b", 920, 150, altura=50, bloquea=False, decor=True)
+        # muebles pegados a la pared del fondo (a escala de Patrick)
+        self.add_cont("d_reloj", 265, 480, 300, "Reloj de pie", vacio="Marca las 23:48. Está parado desde hace días.")
+        self.add_cont("d_librero_grande", 560, 462, 280, "Librería central", clue="pista_despacho_carta", bloquea=False)
+        self.add_cont("d_librero_peq", 850, 455, 260, "Librería", vacio="Libros de historia universitaria.")
+        self.add_prop("ob_d_sillon", 1050, 560, altura=190, bloquea=False)
+        self.add_prop("ob_d_escritorio_completo", 1050, 630, altura=210, prof=70, col=0.9)
+        self.add_cont("globo", 1340, 600, 140, "Globo terráqueo", clue="pista_despacho_agenda")     # con su animación de abrir
+        self.add_cont("d_planta", 1570, 560, 165, "Maceta", vacio="Tierra húmeda. Nadie la tocó.")
         d = self.add_npc(WalkingNPC(
             e, "Dr. Derivada", e.derivada, 600, 900, 665,
             ["Vaya, el señor Jane. Qué... inesperado. Revisaba unos papeles del decano.",
@@ -3123,6 +3135,7 @@ class GameEngine:
         self.toasts = []
         self.notebook_open = False
         self.nb_sel = 0
+        self.salida_len, self.salida_t, self.salida_args = 22, 0, None      # disolucion de salida (ascensores)
         self.fade_t = 0
         self.fade_len = 18
         self.fade_banner = None
@@ -3316,7 +3329,7 @@ class GameEngine:
             self._fullscreen = quiere
 
     def bloqueado(self):
-        return self.dialogue.is_active or self.notebook_open or self.fade_t > self.fade_len
+        return self.dialogue.is_active or self.notebook_open or self.fade_t > self.fade_len or self.salida_t > 0
 
     def take_spawn(self):
         s, self.spawn = self.spawn, None
@@ -3602,7 +3615,19 @@ class GameEngine:
                 draw_text(screen, self.font_small, t["sub"], (190, 240, 200), (r.centerx, r.y + 32), center=True)
             y += 66
 
+    def _bloques_pixel(self, screen, prog):
+        if getattr(self, "_fade_thr", None) is None:
+            import random as _r
+            _g = _r.Random(7)
+            self._fade_thr = [_g.random() for _ in range(27 * 15)]
+        for i, th in enumerate(self._fade_thr):
+            if th < prog:
+                pygame.draw.rect(screen, (0, 0, 0), ((i % 27) * 48, (i // 27) * 48, 48, 48))
+
     def dibujar_fade(self, screen):
+        if self.salida_t > 0:         # salida: los bloques se van oscureciendo
+            self._bloques_pixel(screen, 1.0 - self.salida_t / float(self.salida_len))
+            return
         if self.fade_t <= 0:
             return
         if self.fade_t > self.fade_len:
@@ -3611,14 +3636,8 @@ class GameEngine:
             alpha = int(255 * self.fade_t / self.fade_len)
         if self.fade_banner:
             # transiciones de ascensor/escalera: desvanecido pixelado (bloques que desaparecen al azar)
-            if getattr(self, "_fade_thr", None) is None:
-                import random as _r
-                _g = _r.Random(7)
-                self._fade_thr = [_g.random() for _ in range(27 * 15)]
             prog = 1.0 if self.fade_t > self.fade_len else self.fade_t / float(self.fade_len)
-            for i, th in enumerate(self._fade_thr):
-                if th < prog:
-                    pygame.draw.rect(screen, (0, 0, 0), ((i % 27) * 48, (i // 27) * 48, 48, 48))
+            self._bloques_pixel(screen, prog)
         else:
             velo = pygame.Surface((ANCHO, ALTO))
             velo.fill((0, 0, 0))
@@ -3749,6 +3768,12 @@ class GameEngine:
         for t in self.toasts:
             t["t"] += 1
         self.toasts = [t for t in self.toasts if t["t"] < 200]
+        if self.salida_t > 0:
+            self.salida_t -= 1
+            if self.salida_t == 0 and self.salida_args:
+                d_, sp_, bn_ = self.salida_args
+                self.salida_args = None
+                self.change_scene(d_, spawn=sp_, banner=bn_)
         if self.fade_t > 0:
             self.fade_t -= 1
 
