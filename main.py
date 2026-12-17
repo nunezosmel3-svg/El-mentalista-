@@ -18,7 +18,8 @@ FPS = 60
 
 NOMBRE_DEFECTO = "Osmel"      # nombre del jugador si se deja vacío el campo
 TOTAL_PISTAS = 12             # pistas repartidas por todos los escenarios
-PISTAS_MINIMAS = 8            # pistas necesarias para abrir el interrogatorio
+PISTAS_MINIMAS = 8            # pruebas necesarias para poder condenar al culpable (Ronda 9b); antes abria el interrogatorio
+INTERROGATORIO_ABIERTO_DESDE = 0   # Ronda 9b: la sala de interrogatorios esta abierta desde el principio
 SAVE_FILE = "savegame.json"   # archivo NUEVO: se crea solo al guardar
 ALTURA_JUGADOR = 290          # altura (px) del sprite de Patrick a escala 1.0
 ESCALA_PROPS = 1.5            # misma densidad de pixel que los sprites de personajes
@@ -36,9 +37,9 @@ LUGARES = {
     "interrogatorio": "Sala de interrogatorios",
     "biblioteca": "Biblioteca",
     "laboratorio": "Laboratorio",
-    "hospital": "Hospital · entrada",
+    "hospital": "Hospital · habitación 102",
     "pasillo_hospital": "Hospital · pasillo",
-    "esena_hospital_2": "Hospital · habitación 102",
+    "esena_hospital_2": "Hospital · pediatría",
     "esena_hospital_3": "Hospital · habitación privada",
     # --- lugares nuevos ---
     "universidad": "Universidad",
@@ -121,12 +122,14 @@ CLUES = [
          reaccion="Talla grande, suela lisa. Es un zapato de vestir, no de agente. Tomo nota.",
          dato_lisbon="Las pisadas van de los ascensores a la sala de investigación. No volvieron.",
          dato_cho="Yeso de pizarra. Alguien venía de un aula con la tiza todavía en la suela."),
-    dict(id="pista_investigacion_tablero", nombre="Tablero con la red de conexiones", escena="sala_investigacion",
-         pos=(360, 650), icono="tablero_corcho_a", inv="evidencia_red_jonh", importante=True, ally="lisbon",
-         jane="Hilos rojos conectan al decano, a Red John... y a una foto tachada: el Dr. Derivada.",
-         reaccion="¿Derivada? Es un académico respetado. Jane, esto necesita pruebas, no corazonadas.",
-         dato_lisbon="El Dr. Derivada aparece en tres conexiones. Ninguna es casual.",
-         dato_cho="La foto tachada tiene tinta fresca: alguien la marcó esta misma noche."),
+    # Ronda 9b: la pista del tablero de hilos rojos se cambio por otra distinta y ahora esta escondida en las cajas de evidencias.
+    # (texto anterior: "Tablero con la red de conexiones": hilos rojos hacia el decano, Red John y una foto tachada del Dr. Derivada)
+    dict(id="pista_investigacion_tablero", nombre="Registro de acceso al despacho", escena="sala_investigacion",
+         pos=(1290, 650), icono="pista_documentos_b", inv=None, importante=True, ally="lisbon",
+         jane="Una hoja de registro: la noche del crimen alguien entró al despacho del decano con una tarjeta de profesor. La firma es ilegible, pero empieza por una D.",
+         reaccion="¿Una D? Jane, hay muchos profesores con esa inicial. Necesito algo más sólido antes de acusar a nadie.",
+         dato_lisbon="El registro marca una entrada a las 23:41, siete minutos antes de la hora de la muerte.",
+         dato_cho="La tinta del registro coincide con los bolígrafos del departamento de matemáticas."),
     dict(id="evidencia_adn", nombre="Informe de ADN", escena="sala_investigacion",
          pos=(1180, 650), icono="pista_documentos_a", inv="evidencia_adn", importante=True, ally="cho",
          jane="El informe de ADN de la taza ya está en la mesa. El resultado... es muy interesante.",
@@ -1096,6 +1099,8 @@ class WalkingNPC:
         self.visto_pistas = 0
         self.altura_dibujada = target_h
         self.frame_ticks = 9          # ticks por frame al caminar (se ajusta a la velocidad para que no "patine")
+        self.idle_ticks = 40          # ticks por frame en reposo (el baloncestista driblando usa un valor menor)
+        self.flip_idle = False        # orientacion en reposo
 
     @property
     def patrulla(self):
@@ -1139,7 +1144,7 @@ class WalkingNPC:
                 estado, flip = "der", self.moving_left
             idx = self.anim_tick // self.frame_ticks
         else:
-            estado, flip, idx = self.pose, False, self.anim_tick // 40
+            estado, flip, idx = self.pose, self.flip_idle, self.anim_tick // self.idle_ticks
             if self.pausa > 0:         # te mira cuando le hablas
                 flip = scene.player_x < self.x - 6
         dlg = self.engine.dialogue
@@ -1599,19 +1604,25 @@ class BasketOverlay(Overlay):
         self.texto = "¡Tiros libres! Cinco cada uno. Gana quien más canastas meta."
         self.sx, self.suelo = 380, 650
         self.bola = None
-        self.fr_p = self._cargar("bask_pat", (1, 2, 7, 8, 9, 10, 11), 0.72)
-        self.fr_r = self._cargar("bask_riv", (1, 2, 7, 8, 9, 10, 11, 12), 1.5)
-        self.seq = [0, 0, 1, 1, 1, 2, 3, 4, 5, 6]        # indices en la lista de frames del tirador
+        self.fr_p = self._cargar("bask_pat", range(1, 12), 0.72)
+        self.fr_r = self._cargar("bask_riv", range(1, 13), 0.75)
+        self.dr_p = self._cargar("bask_pat_dr", range(1, 13), 0.72, margen0=True)      # driblando (Patrick)
+        self.dr_r = self._cargar("bask_riv_dr", range(1, 13), 0.75, margen0=True)      # driblando (rival)
+        self.seqs = {"p": [0, 0, 1, 1, 2, 3, 4, 5, 6, 6, 7, 8, 9, 10],            # indices en la lista de frames del tirador
+                     "r": [0, 0, 1, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]}
+        self.seq = self.seqs["p"]
+        self.rel = {"p": 6, "r": 5}          # fotograma en el que el balon sale de las manos
+        self.soltado = False
         self.seq_t = 0
         self.rect_cerrar = pygame.Rect(ANCHO - 170, 16, 140, 40)
 
-    def _cargar(self, pref, ids, f):
+    def _cargar(self, pref, ids, f, margen0=False):
         res = []
-        margen = None
+        margen = 0 if margen0 else None
         for i in ids:
-            im = self.engine.assets.load_sprite(f"{pref}_{i}", "sprites")
+            im = self.engine.assets.load_sprite_fijo(f"{pref}_{i}", "sprites")      # lienzo fijo: en el salto los pies suben
             if im:
-                if margen is None:       # el suelo se toma del primer fotograma (en el salto los pies suben)
+                if margen is None:       # el suelo se toma del primer fotograma
                     margen = int((im.get_height() - im.get_bounding_rect().bottom) * f)
                 im = pygame.transform.smoothscale(im, (max(1, int(im.get_width() * f)), max(1, int(im.get_height() * f))))
                 res.append((im, margen))
@@ -1640,12 +1651,16 @@ class BasketOverlay(Overlay):
             self.texto = "Turno del rival..."
             self.tiro_ok = self.rnd.random() < 0.42
             self.seq_t = 0
+            self.soltado = False
+            self.seq = self.seqs["r"]
             self._cambiar("tiro")
 
     def _lanzar(self):
         """Patrick suelta el balon: acierta si el indicador esta dentro de la zona."""
         self.tiro_ok = abs(self.pos - self.zona_c) <= self.zona_w / 2
         self.seq_t = 0
+        self.soltado = False
+        self.seq = self.seqs["p"]
         self._cambiar("tiro")
 
     def handle(self, event):
@@ -1682,7 +1697,8 @@ class BasketOverlay(Overlay):
         elif self.fase == "tiro":
             self.seq_t += 1
             paso = self.seq_t // 4
-            if paso >= 5 and self.bola is None:         # el balon sale de las manos
+            if not self.soltado and self.seq[min(paso, len(self.seq) - 1)] >= self.rel[self.turno]:       # el balon sale de las manos
+                self.soltado = True
                 self.bola = {"u": 0.0, "ok": self.tiro_ok, "t": 0}
             if self.bola is not None:
                 self.bola["u"] = min(1.0, self.bola["u"] + 0.03)
@@ -1715,7 +1731,7 @@ class BasketOverlay(Overlay):
     def _pos_bola(self):
         b = self.bola
         hx, hy = self.HOOP
-        x0, y0 = self.sx + 60, self.suelo - 300
+        x0, y0 = self.sx + 45, self.suelo - (310 if self.turno == "p" else 390)
         u = b["u"]
         if u < 1.0:
             return (x0 + (hx - x0) * u, y0 + (hy - y0) * u - 4 * 170 * u * (1 - u))
@@ -1739,7 +1755,15 @@ class BasketOverlay(Overlay):
             pygame.draw.line(screen, (235, 235, 235), (hx - 34 + k * 10, hy + 2), (hx - 26 + k * 6, hy + 40), 2)
         pygame.draw.ellipse(screen, (240, 110, 30), (hx - 36, hy - 8, 72, 16), 4)
         # jugador
-        img, margen = self._frame()
+        espera = self.dr_r if self.turno == "p" else self.dr_p          # el que no tira, driblando a un lado
+        if espera:
+            ie, me = espera[(self.t // 5) % len(espera)]
+            screen.blit(ie, ie.get_rect(midbottom=(self.sx - 230, self.suelo + me)))
+        if self.fase == "intro":
+            fr = self.dr_p
+            img, margen = fr[(self.t // 5) % len(fr)] if fr else (None, 0)
+        else:
+            img, margen = self._frame()
         if img:
             screen.blit(img, img.get_rect(midbottom=(self.sx, self.suelo + margen)))
         if self.bola is not None:
@@ -1778,6 +1802,181 @@ class BasketOverlay(Overlay):
             draw_text(screen, e.font_med, f"Marcador final: {self.puntos['p']} - {self.puntos['r']}", (255, 255, 255), (r.centerx, r.y + 90), center=True)
             draw_text(screen, e.font_small, "Clic para continuar" if gana else "Clic para salir (puedes pedir la revancha)",
                       (200, 210, 230), (r.centerx, r.y + 140), center=True)
+
+
+# ---------------------------------------------------------------------------
+#  ACUSACION: sospechosos que se descartan con las pistas (Ronda 9b)
+# ---------------------------------------------------------------------------
+SOSPECHOSOS = [
+    dict(id="derivada", nombre="Dr. Derivada", rol="Profesor de cálculo", retrato="doctor_serio", culpable=True, descartes=[]),
+    dict(id="ortega", nombre="Profesor Ortega", rol="Profesor de historia", retrato="secundario_profesor", culpable=False, descartes=[
+        ("pista_universidad_pasillo_apuntes", "Los apuntes llevan la firma «D.»; él firma siempre como «J. Ortega»."),
+        ("pista_universidad_papelera", "El pase roto es del departamento de matemáticas; Ortega enseña historia.")]),
+    dict(id="clara", nombre="Enfermera Clara", rol="Enfermera de pediatría", retrato="secundario_enfermera", culpable=False, descartes=[
+        ("pista_hospital_vidrio", "El vidrio es de laboratorio químico, no de farmacia: ella no tiene acceso a esos materiales."),
+        ("pista_pasillo_huellas", "Las pisadas son de zapato de vestir talla grande; ella calza zapato clínico, talla 37.")]),
+    dict(id="medico", nombre="Médico de guardia", rol="Médico del hospital", retrato="medico_frente", culpable=False, descartes=[
+        ("evidencia_adn", "El ADN de la taza es de un empleado de la universidad; el médico solo trabaja en el hospital."),
+        ("pista_archivo_expediente", "El expediente se manipuló en el archivo del sótano, donde el médico no tiene acceso.")]),
+    dict(id="nathalia", nombre="Nathalia", rol="Ayudante del decano", retrato="secundario_nieves", culpable=False, descartes=[
+        ("pista_despacho_agenda", "La agenda cita una reunión con «D.» a las 23:30; Nathalia estaba en la oficina del CBI con Lisbon."),
+        ("pista_pasillo_cables", "Los cables del ascensor se cortaron a las 23:15; Nathalia figura en el registro de la oficina a esa hora.")]),
+    dict(id="rivas", nombre="Capitán Rivas", rol="Capitán de baloncesto", retrato="baloncestista_retrato", culpable=False, descartes=[
+        ("pista_cancha_guante", "Nadie del equipo usa guantes de látex y el polvo es yeso de laboratorio. No es suyo."),
+        ("evidencia_notas_matematicas", "Las notas son de cálculo avanzado; el capitán ni siquiera cursa matemáticas.")]),
+]
+
+
+def estado_sospechosos(engine):
+    """[(sospechoso, motivo_del_descarte o None)] segun las pistas reunidas. El culpable nunca se descarta."""
+    res = []
+    for sp in SOSPECHOSOS:
+        motivo = None
+        for cid, txt in sp["descartes"]:
+            if engine.inventory.has_item(cid):
+                motivo = txt
+                break
+        res.append((sp, motivo))
+    return res
+
+
+class AccusationOverlay(Overlay):
+    """Elegir a quien acusar. Cada pista descarta sospechosos. Acusar a un inocente, o al culpable sin pruebas suficientes, es perder."""
+
+    def __init__(self, engine, al_cerrar):
+        super().__init__(engine, al_cerrar)
+        self.fase = "elegir"          # elegir, confirmar, derrota
+        self.sel = None
+        self.titulo = ""
+        self.mensaje = ""
+        self.cartas = []
+        for i in range(len(SOSPECHOSOS)):
+            self.cartas.append(pygame.Rect(70 + (i % 3) * 400, 150 + (i // 3) * 270, 370, 250))
+        self.rect_cerrar = pygame.Rect(ANCHO - 190, 40, 140, 40)
+        self.rect_si = pygame.Rect(380, 410, 240, 50)
+        self.rect_no = pygame.Rect(660, 410, 240, 50)
+        self.rect_seguir = pygame.Rect(330, 470, 300, 54)
+        self.rect_menu = pygame.Rect(650, 470, 300, 54)
+
+    def handle(self, event):
+        if event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
+            if self.fase == "confirmar":
+                self.fase = "elegir"
+            elif self.fase == "elegir":
+                self.cerrar(False)
+            return
+        if event.type != pygame.MOUSEBUTTONDOWN or event.button != 1:
+            return
+        pos = event.pos
+        e = self.engine
+        if self.fase == "elegir":
+            if self.rect_cerrar.collidepoint(pos):
+                self.cerrar(False)
+                return
+            estado = estado_sospechosos(e)
+            for i, r in enumerate(self.cartas):
+                if r.collidepoint(pos):
+                    sp, motivo = estado[i]
+                    if motivo:
+                        e.sfx("click")
+                    else:
+                        self.sel = sp
+                        self.fase = "confirmar"
+                        e.sfx("click")
+                    return
+        elif self.fase == "confirmar":
+            if self.rect_si.collidepoint(pos):
+                self._acusar()
+            elif self.rect_no.collidepoint(pos):
+                self.fase = "elegir"
+        elif self.fase == "derrota":
+            if self.rect_seguir.collidepoint(pos):
+                self.cerrar(False)
+            elif self.rect_menu.collidepoint(pos):
+                self.cerrar(False)
+                e.change_scene("menu")
+
+    def _acusar(self):
+        e = self.engine
+        n = e.inventory.count()
+        sp = self.sel
+        if sp["culpable"] and n >= PISTAS_MINIMAS:
+            self.cerrar(True)
+            return
+        e.progreso["derrotas"] = e.progreso.get("derrotas", 0) + 1
+        e.guardar()
+        if sp["culpable"]:
+            self.titulo = "SIN PRUEBAS SUFICIENTES"
+            self.mensaje = (f"Acertaste: {sp['nombre']} es el culpable. Pero el fiscal necesita al menos {PISTAS_MINIMAS} pruebas "
+                            f"y solo tienes {n}. El juez desestima la acusación y lo deja en libertad. Caso perdido.")
+        else:
+            self.titulo = "ACUSACIÓN ERRÓNEA"
+            self.mensaje = (f"{sp['nombre']} es inocente. Mientras lo interrogas, el verdadero culpable desaparece del campus. Caso perdido.")
+        e.sfx("click")
+        self.fase = "derrota"
+
+    def draw(self, screen):
+        e = self.engine
+        sombra = pygame.Surface((ANCHO, ALTO), pygame.SRCALPHA)
+        sombra.fill((0, 0, 0, 215))
+        screen.blit(sombra, (0, 0))
+        n = e.inventory.count()
+        if self.fase == "derrota":
+            r = pygame.Rect(240, 190, 800, 360)
+            draw_panel(screen, r, (40, 18, 18), (230, 120, 100), 245, 14, 3)
+            draw_text(screen, e.font_big, self.titulo, (255, 150, 130), (r.centerx, r.y + 24), center=True)
+            y = r.y + 100
+            for l in wrap_text(e.font_med, self.mensaje, r.w - 80)[:6]:
+                draw_text(screen, e.font_med, l, (240, 235, 235), (r.centerx, y), center=True)
+                y += 34
+            _boton(screen, e, self.rect_seguir, "Volver a investigar", True, (60, 90, 130))
+            _boton(screen, e, self.rect_menu, "Menú principal", True, (110, 60, 60))
+            return
+        draw_text(screen, e.font_title, "¿QUIÉN ES EL CULPABLE?", (250, 214, 120), (ANCHO // 2, 36), center=True)
+        listos = n >= PISTAS_MINIMAS
+        draw_text(screen, e.font_small,
+                  f"Pruebas reunidas: {n}/{PISTAS_MINIMAS} necesarias para condenar"
+                  + ("" if listos else "  ·  con menos pruebas no podrás culparlo y perderás"),
+                  (140, 240, 160) if listos else (255, 190, 140), (ANCHO // 2, 100), center=True)
+        _boton(screen, e, self.rect_cerrar, "Salir", True, (110, 60, 60))
+        mouse = pygame.mouse.get_pos()
+        for i, (sp, motivo) in enumerate(estado_sospechosos(e)):
+            r = self.cartas[i]
+            hover = r.collidepoint(mouse) and not motivo and self.fase == "elegir"
+            draw_panel(screen, r, (26, 30, 44) if not motivo else (24, 24, 28), (255, 226, 120) if hover else ((200, 180, 120) if not motivo else (90, 90, 96)),
+                       240, 12, 4 if hover else 2)
+            av = e.assets.load_portrait(sp["retrato"], (140, 140))
+            if av:
+                if motivo:
+                    av = av.copy()
+                    av.fill((90, 90, 95, 255), special_flags=pygame.BLEND_RGBA_MULT)
+                screen.blit(av, (r.x + 14, r.y + 14))
+            col = (255, 255, 255) if not motivo else (150, 150, 155)
+            draw_text(screen, e.font_med, sp["nombre"], col, (r.x + 172, r.y + 20))
+            draw_text(screen, e.font_small, sp["rol"], (190, 195, 210) if not motivo else (130, 130, 135), (r.x + 172, r.y + 58))
+            if motivo:
+                draw_text(screen, e.font_small, "DESCARTADO", (230, 120, 110), (r.x + 172, r.y + 96))
+                y = r.y + 164
+                for l in wrap_text(e.font_tiny, motivo, r.w - 28)[:4]:
+                    draw_text(screen, e.font_tiny, l, (190, 190, 196), (r.x + 14, y), shadow=False)
+                    y += 20
+            else:
+                draw_text(screen, e.font_small, "SOSPECHOSO", (255, 210, 110), (r.x + 172, r.y + 96))
+                draw_text(screen, e.font_tiny, "Pulsa para acusar", (170, 190, 220), (r.x + 172, r.y + 130), shadow=False)
+        vivos = sum(1 for _s, m in estado_sospechosos(e) if not m)
+        draw_text(screen, e.font_small, f"Sospechosos restantes: {vivos}/{len(SOSPECHOSOS)}", (220, 220, 230), (70, ALTO - 50))
+        if self.fase == "confirmar":
+            sombra2 = pygame.Surface((ANCHO, ALTO), pygame.SRCALPHA)
+            sombra2.fill((0, 0, 0, 150))
+            screen.blit(sombra2, (0, 0))
+            r = pygame.Rect(320, 220, 640, 270)
+            draw_panel(screen, r, (20, 24, 34), (220, 190, 130), 250, 14, 3)
+            draw_text(screen, e.font_big, f"¿Acusar a {self.sel['nombre']}?", (255, 255, 255), (r.centerx, r.y + 24), center=True)
+            draw_text(screen, e.font_med, f"Pruebas: {n}/{PISTAS_MINIMAS}", (140, 240, 160) if listos else (255, 170, 140), (r.centerx, r.y + 90), center=True)
+            if not listos:
+                draw_text(screen, e.font_small, "Con tan pocas pruebas la acusación no se sostendrá.", (255, 170, 140), (r.centerx, r.y + 130), center=True)
+            _boton(screen, e, self.rect_si, "Acusar", True, (130, 60, 60))
+            _boton(screen, e, self.rect_no, "Volver", True, (60, 90, 130))
 
 
 class ExplorableScene(Scene):
@@ -2163,8 +2362,8 @@ class ExplorableScene(Scene):
             seq[0]["imagen"] = "pista_carta_n"      # la carta, vista de cerca
         seq.append(self.engine.reaccion_aliado(d, self))
         if n == PISTAS_MINIMAS:
-            seq.append({"speaker": "Teresa Lisbon", "text": "{nombre}, con esto ya podemos presionar al sospechoso. "
-                        "La sala de interrogatorios está abierta; hazlo cuando estés listo.", "avatar": "lisbon_seria"})
+            seq.append({"speaker": "Teresa Lisbon", "text": "{nombre}, con esto una acusación ya se sostendría. "
+                        "Con esto ya hay pruebas suficientes para condenar. Descarta sospechosos y acusa cuando estés seguro.", "avatar": "lisbon_seria"})
         elif n == TOTAL_PISTAS:
             seq.append({"speaker": "Patrick Jane", "text": f"Las {TOTAL_PISTAS} pistas. No falta ninguna pieza. Hora de cerrar el caso.",
                         "avatar": "patrick_picaro"})
@@ -2556,7 +2755,7 @@ class MapScene(Scene):
                 if self.hover == k:
                     pygame.draw.rect(screen, (255, 226, 120), lab.inflate(6, 6), 3, border_radius=6)
                     pygame.draw.rect(screen, (255, 226, 120), edi, 2, border_radius=6)
-            bloq = e.inventory.count() < PISTAS_MINIMAS
+            bloq = e.inventory.count() < INTERROGATORIO_ABIERTO_DESDE
             for r, txt, ok in ((self.rect_interro, "[5] Interrogatorio" + (" 🔒" if False else (" (bloqueado)" if bloq else "")), not bloq),
                                (self.rect_volver, "[O] Volver", True)):
                 over = r.collidepoint(pygame.mouse.get_pos())
@@ -2568,7 +2767,7 @@ class MapScene(Scene):
             total = sum(1 for c in CLUES if c["escena"] in escenas)
             hechas = sum(1 for c in CLUES if c["escena"] in escenas and e.inventory.has_item(c["id"]))
             partes.append(f"[{tecla}] {nombre} {hechas}/{total}")
-        partes.append("[5] Interrogatorio" + ("" if e.inventory.count() >= PISTAS_MINIMAS else " (bloqueado)"))
+        partes.append("[5] Interrogatorio" + ("" if e.inventory.count() >= INTERROGATORIO_ABIERTO_DESDE else " (bloqueado)"))
         partes.append("[O] Volver")
         box_info = pygame.Rect(30, ALTO - 70, ANCHO - 60, 50)
         draw_panel(screen, box_info, (20, 20, 30), (200, 180, 120), 235, 8, 2)
@@ -2620,7 +2819,7 @@ class OfficeScene(ExplorableScene):
                 {"speaker": "Patrick Jane", "text": "Los ascensores del fondo conducen al resto del edificio. ¡Investiga con atención!", "avatar": "patrick_jane"},
             ])
         elif pistas >= PISTAS_MINIMAS:
-            e.toast("Ya puedes acusar", "Sala de interrogatorios desbloqueada")
+            e.toast("Pruebas suficientes", "Ya puedes condenar al culpable")
 
 
 class HallScene(ExplorableScene):
@@ -2637,7 +2836,7 @@ class HallScene(ExplorableScene):
         base = 458
 
         def bloqueo_interrogatorio(scene):
-            if e.inventory.count() >= PISTAS_MINIMAS:
+            if e.inventory.count() >= INTERROGATORIO_ABIERTO_DESDE:
                 return None
             return [{"speaker": "Teresa Lisbon", "text": f"La sala está precintada, {{nombre}}. Necesitamos al menos {PISTAS_MINIMAS} pistas "
                      f"({e.inventory.count()}/{PISTAS_MINIMAS}) para presionar al sospechoso.", "avatar": "lisbon_seria"}]
@@ -2684,7 +2883,7 @@ class HallScene(ExplorableScene):
                                 portrait="lisbon_pensando", pose="libreta", rol="lisbon"))
 
     def al_entrar(self):
-        if self.engine.inventory.count() >= PISTAS_MINIMAS:
+        if self.engine.inventory.count() >= INTERROGATORIO_ABIERTO_DESDE:
             self.portal_interro.img = self.puerta_cerrada
         else:
             self.portal_interro.img = self.puerta_precintada
@@ -2709,8 +2908,8 @@ class InvestigationScene(ExplorableScene):
         self.spawn_default = (220, 650)
         self.add_portal((20, 540, 150, 165), "pasillo_ascensores", "Salir al pasillo de ascensores", spawn=(1330, 640))
         self.add_cont("s_escritorio", 370, 655, 150, "Escritorio", clue="evidencia_adn")
-        self.add_cont("s_tablero", 920, 665, 135, "Tablero de corcho", clue="pista_investigacion_tablero", bloquea=False)
-        self.add_cont("s_cajas_b", 1290, 660, 95, "Cajas de evidencias", vacio="Bolsas de evidencia vacías y etiquetadas.")
+        self.add_cont("s_tablero", 920, 665, 135, "Tablero de corcho", vacio="Hilos rojos que unen fotos de medio campus. Mucho dibujo y ninguna prueba real.", bloquea=False)
+        self.add_cont("s_cajas_b", 1290, 660, 95, "Cajas de evidencias", clue="pista_investigacion_tablero")    # Ronda 9b: aqui esta ahora la pista que estaba en el tablero
         self.add_prop("ob_s_extintor", 1560, 548, altura=85, bloquea=False, decor=True)
         self.add_npc(WalkingNPC(e, "Kim Cho", e.cho, 1340, 1620, 670, target_h=290,
                                 portrait="kim_cho", pose="tablilla", rol="cho", speed=1.0))
@@ -2860,6 +3059,9 @@ class InterrogationScene(ExplorableScene):
                                 portrait="kim_cho", pose="quieto", rol="cho", speed=1.0))
 
     def acusar(self):
+        # Ronda 9b: se puede acusar desde el principio; el resultado depende de las pruebas reunidas
+        self.engine.abrir_overlay(AccusationOverlay(self.engine, self._tras_acusacion))
+        return
         if self.engine.inventory.count() < PISTAS_MINIMAS:
             self.engine.dialogue.load_sequence([{"speaker": "Teresa Lisbon",
                                                  "text": "Todavía no tenemos pruebas suficientes, {nombre}.", "avatar": "lisbon_seria"}])
@@ -2867,10 +3069,15 @@ class InterrogationScene(ExplorableScene):
         self.engine.sfx("puerta")
         self.engine.change_scene("resuelto")
 
+    def _tras_acusacion(self, ok):
+        if ok:       # culpable acusado con pruebas suficientes: gana
+            self.engine.sfx("puerta")
+            self.engine.change_scene("resuelto")
+
     def al_entrar(self):
         self.engine.dialogue.load_sequence([
             {"speaker": "Patrick Jane", "text": "La sala de interrogatorios. Siéntate frente a la mesa cuando quieras acusar, {nombre}.", "avatar": "patrick_picaro"},
-            {"speaker": "Teresa Lisbon", "text": f"Llevamos {self.engine.inventory.count()}/{TOTAL_PISTAS} pistas. Acércate a la mesa y pulsa [E] para acusar.", "avatar": "lisbon_seria"},
+            {"speaker": "Teresa Lisbon", "text": f"Llevamos {self.engine.inventory.count()}/{TOTAL_PISTAS} pistas. Puedes acusar a quien quieras, pero cada pista descarta sospechosos y necesitas al menos {PISTAS_MINIMAS} pruebas para condenar. Si te equivocas, o acusas sin pruebas, pierdes. Acércate a la mesa y pulsa [E].", "avatar": "lisbon_seria"},
         ])
 
 
@@ -3009,26 +3216,36 @@ class HospitalScene(ExplorableScene):
     PADRE = "oficina"
 
     def __init__(self, engine):
-        bg, w = crear_fondo_ajustado(engine, "esena_hospital", alternos=["pasillo_hospital"])
-        super().__init__(engine, "hospital", bg, w, floor=(440, 705), margen=(60, 60), smin=0.85)
+        # Ronda 9b: la habitacion nueva (esena_hospital_102) es la primera sala del hospital, donde esta el medico
+        bg, w = crear_fondo_ajustado(engine, "esena_hospital_102", alternos=["esena_hospital", "pasillo_hospital"])
+        super().__init__(engine, "hospital", bg, w, floor=(505, 712), margen=(60, 60), smin=0.85)
 
     def build(self):
         e = self.engine
-        self.spawn_default = (160, 620)
-        self.add_portal((self.world_w - 300, 440, 240, 265), "pasillo_hospital", "Entrar al pasillo del hospital", spawn=(160, 620))
+        self.spawn_default = (160, 630)
+        self.add_portal((1090, 520, 160, 120), "pasillo_hospital", "Entrar al pasillo del hospital", spawn=(160, 620), flecha_dir="arriba")
+        self.add_muro_diagonal(250, 497, 0, 600, "izq")       # paredes inclinadas pintadas en el fondo
+        self.add_muro_diagonal(1085, 497, 1280, 585, "der")
+        self.add_cont("h_cama", 345, 600, 178, "Cama de hospital", vacio="Sábanas arrugadas: alguien durmió aquí hace poco. Nada oculto.")
+        self.add_cont("h_gabinete", 520, 572, 125, "Gabinete médico", vacio="Gasas, guantes y un termómetro. Nada de interés.", falsa="falsa_carta")
+        self.add_cont("h_botiquin", 645, 345, 105, "Botiquín de pared", vacio="Vendas, suero y analgésicos. Nada que ver con el caso.",
+                      bloquea=False, zona=(580, 520, 130, 100))
+        self.add_cont("h_persianas", 955, 352, 122, "Persianas", vacio="Las persianas dejan pasar la luz. Nada escondido tras ellas.",
+                      bloquea=False, zona=(890, 520, 130, 100))
+        self.add_cont("h_carrito", 840, 645, 125, "Carrito médico", vacio="Instrumental limpio y ordenado. Nada fuera de lugar.", bloquea=False)
         self.add_npc(WalkingNPC(
-            e, "Médico", e.medico, 500, 1200, 600,
+            e, "Médico", e.medico, 380, 1000, 690,
             ["¡Hola {nombre}! Bienvenido a la entrada del hospital.",
              "Los informes médicos oficiales dicen que fue un infarto...",
-             "Camina hasta el fondo, acércate bien a la puerta y presiona [E] para entrar."],
+             "Cruza la puerta de la derecha, acércate bien y presiona [E] para entrar al pasillo."],
             target_h=275, portrait="medico_frente", pose="idle", speed=1.1))
 
     def al_entrar(self):
         if "hospital" not in self.engine.visitadas:
             self.engine.visitadas.add("hospital")
             self.engine.dialogue.load_sequence([
-                {"speaker": "Patrick Jane", "text": "Hemos llegado al hospital. Investiga la zona de entrada.", "avatar": "patrick_jane"},
-                {"speaker": "Patrick Jane", "text": "Avanza hacia la derecha hasta llegar a la puerta del fondo.", "avatar": "patrick_jane"}])
+                {"speaker": "Patrick Jane", "text": "Hemos llegado al hospital. Investiga la sala de entrada.", "avatar": "patrick_jane"},
+                {"speaker": "Patrick Jane", "text": "La puerta de la derecha lleva al pasillo.", "avatar": "patrick_jane"}])
 
 
 class HospitalCorridorScene(ExplorableScene):
@@ -3042,7 +3259,7 @@ class HospitalCorridorScene(ExplorableScene):
         self.spawn_default = (160, 620)
         self.add_portal((40, 470, 120, 235), "hospital", "Volver a la entrada del hospital", spawn="fin")
         # pediatría es la primera sala (como estaba); la habitación privada se alcanza desde el fondo de pediatría
-        self.add_portal((self.world_w - 300, 470, 240, 235), "esena_hospital_2", "Entrar a la habitación 102", spawn=(160, 620))
+        self.add_portal((self.world_w - 300, 470, 240, 235), "esena_hospital_2", "Entrar a pediatría", spawn=(160, 620))
 
     def spawn_al_volver(self):
         return "fin"
@@ -3051,7 +3268,7 @@ class HospitalCorridorScene(ExplorableScene):
         if "pasillo_h" not in self.engine.visitadas:
             self.engine.visitadas.add("pasillo_h")
             self.engine.dialogue.load_sequence([
-                {"speaker": "Patrick Jane", "text": "Estamos en el pasillo del hospital. Avanza hasta el fondo para llegar a la habitación 102.", "avatar": "patrick_jane"}])
+                {"speaker": "Patrick Jane", "text": "Estamos en el pasillo del hospital. Avanza hasta el fondo para llegar a pediatría.", "avatar": "patrick_jane"}])
 
 
 class HospitalInteriorScene(ExplorableScene):
@@ -3059,7 +3276,7 @@ class HospitalInteriorScene(ExplorableScene):
 
     def __init__(self, engine):
         bg, w = crear_fondo_ajustado(engine, "esena_hospital_2")
-        super().__init__(engine, "esena_hospital_2", bg, w, floor=(505, 712), margen=(60, 60), smin=0.85)
+        super().__init__(engine, "esena_hospital_2", bg, w, floor=(458, 705), margen=(60, 60), smin=0.85)
 
     def build_objetos(self):
         """Pediatria con fondo nuevo (vacio): objetos recortados de la hoja infantil."""
@@ -3076,7 +3293,7 @@ class HospitalInteriorScene(ExplorableScene):
         self.add_cont("p_cama_barco", 1030, 612, 215, "Cama con forma de barco", vacio="Sábanas limpias. Quien dormía aquí no dejó nada.")
         self.add_cont("p_mesita_monitor", 1260, 560, 150, "Mesita con monitor", vacio="Un monitor apagado y cajones sin llave. Vacíos.")
         self.add_cont("p_estante_blanco", 1510, 528, 165, "Estante de cubos", vacio="Juguetes de madera. Ni rastro de papeles.")
-        self.add_cont("p_carro", 1770, 562, 190, "Carrito de monitor", clue="pista_hospital_informe", bloquea=False)
+        self.add_cont("p_carro", 1770, 562, 190, "Carrito de monitor", clue="pista_hospital_informe", bloquea=False, puzzle="llaves")
         self.add_prop("ob_p_oso", 1450, 672, altura=95, bloquea=False)
         self.add_prop("ob_p_camion", 1560, 690, altura=45, bloquea=False, decor=True)
         self.add_prop("ob_p_taburete", 1160, 668, altura=80, bloquea=False)
@@ -3086,6 +3303,7 @@ class HospitalInteriorScene(ExplorableScene):
                 e, "Enfermera Clara", e.enfermera, 700, 1150, 690,
                 ["Perdone, esta planta es solo para personal... ah, usted es el consultor.",
                  "El carrito del monitor lo revisan cada noche. Esa noche alguien lo movió.",
+                 "Tiene una cerradura de tres llaves: primero la estrella, después el triángulo y por último el círculo.",
                  "Yo solo hago mi ronda. Pero hay un informe que no debería estar ahí."],
                 target_h=275, portrait="secundario_enfermera", pose="idle", speed=1.4))
             enf.frame_ticks = 9
@@ -3116,9 +3334,9 @@ class HospitalInteriorScene(ExplorableScene):
             enf.frame_ticks = 9
 
     def build(self):
-        self.build_habitacion_102()       # fondo nuevo (primera habitacion) + objetos animados
+        self.build_objetos()       # pediatria como estaba (Ronda 9b: la habitacion 102 nueva es ahora la entrada del hospital)
         return
-        self.build_objetos()       # pediatria: version anterior (respaldo, ya no se ejecuta)
+        self.build_habitacion_102()       # (version de la ronda 9, ya no se usa aqui: ahora vive en HospitalScene)
         return
         self.spawn_default = (160, 620)
         self.add_portal((40, 440, 120, 265), "pasillo_hospital", "Volver al pasillo", spawn="fin")
@@ -3136,7 +3354,7 @@ class HospitalInteriorScene(ExplorableScene):
         if "h2" not in self.engine.visitadas:
             self.engine.visitadas.add("h2")
             self.engine.dialogue.load_sequence([
-                {"speaker": "Patrick Jane", "text": "La habitación 102. Demasiado limpia para no esconder algo.", "avatar": "patrick_jane"}])
+                {"speaker": "Patrick Jane", "text": "Pediatría. Un lugar demasiado alegre para guardar un secreto tan oscuro.", "avatar": "patrick_jane"}])
 
 
 class HospitalRoomScene3(ExplorableScene):
@@ -3169,7 +3387,7 @@ class HospitalRoomScene3(ExplorableScene):
         self.build_objetos()       # fondo nuevo + objetos recortados. Lo que sigue es la version anterior (respaldo, ya no se ejecuta)
         return
         self.spawn_default = (160, 620)
-        self.add_portal((40, 445, 120, 260), "esena_hospital_2", "Volver a la habitación 102", spawn="fin")
+        self.add_portal((40, 445, 120, 260), "esena_hospital_2", "Volver a pediatría", spawn="fin")
         self.add_hot("Bajo la cama", (740, 640, 350, 60), area=(735, 330, 350, 310), clue="pista_hospital_vidrio")
         self.add_hot("Mesita izquierda", (600, 550, 140, 50), area=(615, 400, 120, 150), vacio="Un retrato y una pastillera vacía.")
         self.add_hot("Mesita derecha", (1085, 550, 140, 50), area=(1085, 400, 130, 150), vacio="La lámpara funciona. El cajón está vacío.")
@@ -3184,9 +3402,9 @@ class HospitalRoomScene3(ExplorableScene):
         p = getattr(self, "_puerta", None)
         if p is not None:       # la puerta devuelve a donde vinimos: pasillo (primera habitación) o pediatría
             if self.engine.escena_previa == "esena_hospital_2":
-                p.destino, p.etiqueta, p.spawn = "esena_hospital_2", "Volver a la habitación 102", "fin"
+                p.destino, p.etiqueta, p.spawn = "esena_hospital_2", "Volver a pediatría", "fin"
             else:
-                p.destino, p.etiqueta, p.spawn = "esena_hospital_2", "Volver a la habitación 102", "fin"
+                p.destino, p.etiqueta, p.spawn = "esena_hospital_2", "Volver a pediatría", "fin"
         if "h3" not in self.engine.visitadas:
             self.engine.visitadas.add("h3")
             self.engine.dialogue.load_sequence([
@@ -3241,7 +3459,7 @@ class UniversityHallScene(ExplorableScene):
         self.add_portal((1380, 520, 130, 100), "despacho_decano", "Entrar al despacho del decano",
                         spawn=(260, 650), sfx="puerta", flecha_dir="arriba")
         # pared (sin colision)
-        self.add_prop("ob_u_banner", 450, 385, altura=250, bloquea=False, decor=True)
+        self.add_prop("ob_u_banner", 478, 340, altura=205, bloquea=False, decor=True)        # sobre los casilleros (Ronda 9b)
         self.add_prop("ob_u_tablon_1", 690, 392, altura=88, bloquea=False, decor=True)
         self.add_prop("ob_u_tablon_2", 1625, 405, altura=112, bloquea=False, decor=True)
         self.add_prop("ob_u_aulas", 1010, 178, altura=30, bloquea=False, decor=True)
@@ -3249,7 +3467,8 @@ class UniversityHallScene(ExplorableScene):
         # suelo (con colision)
         self.add_prop("ob_u_planta_1", 70, 625, altura=170)
         self.add_prop("ob_u_banco_1", 260, 672, altura=105)
-        self.add_cont("u_casilleros", 700, 592, 215, "Casillero con candado", clue="pista_universidad_pasillo_apuntes")   # con animacion de apertura
+        self.add_cont("u_casilleros", 482, 552, 212, "Casillero con candado", clue="pista_universidad_pasillo_apuntes",
+                      zona=(395, 580, 190, 80))   # Ronda 9b: pegados a la pared izquierda; con animacion de apertura
         self.add_prop("ob_u_planta_2", 1120, 602, altura=150)
         self.add_prop("ob_u_planta_3", 1560, 618, altura=150)
         self.add_prop("ob_u_banco_2", 1710, 660, altura=88)
@@ -3348,6 +3567,8 @@ class UniversityCourtScene(ExplorableScene):
                 ["¿Eres el detective? Yo juego baloncesto, no a los misterios.", "Te reto a unos tiros libres."],
                 target_h=300, portrait="baloncestista_retrato", pose="idle", speed=0.0))
             rival.al_hablar = self._hablar_rival
+            rival.idle_ticks = 5          # driblando en su sitio
+            rival.flip_idle = True        # mira hacia donde entra Patrick
         pass  # (quitado por exceso de objetos) self.add_cont("caja_archivo", 1700, 625, 62, "Caja de marcadores", vacio="Cuadernos de anotaciones de partidos.")
         pass  # (quitado por exceso de objetos) self.add_cont("papelera", 1250, 645, 85, "Papelera", vacio="Cinta adhesiva usada.")
 
@@ -3860,7 +4081,7 @@ class HelpScene(Scene):
         ("Volver", "[O] regresa a la escena anterior  ·  [Esc] abre las opciones"),
         ("Diálogos", "[E], [Espacio] o clic para avanzar el texto"),
         ("Pantalla", "[F11] alterna pantalla completa"),
-        ("Objetivo", f"Reúne al menos {PISTAS_MINIMAS} de las {TOTAL_PISTAS} pistas y acusa al culpable en la sala de interrogatorios"),
+        ("Objetivo", f"Reúne al menos {PISTAS_MINIMAS} de las {TOTAL_PISTAS} pistas: cada pista descarta sospechosos. Acusar a un inocente, o al culpable sin pruebas, es perder"),
         ("Aliados", "Lisbon coordina y orienta; Cho analiza las pruebas y aporta datos forenses"),
     ]
 
@@ -4102,7 +4323,7 @@ class GameEngine:
             "izq": [f"gato_camina_{i}" for i in (1, 2, 3)],
             "der": [f"gato_camina_{i}" for i in (4, 5, 6)],
         }, "sprites", ref=("idle", 0), fijo=True)
-        self.baloncestista = SpriteSet(a, {"idle": ["bask_pie"], "habla": ["bask_pie"]}, "sprites", ref=("idle", 0), fijo=True)
+        self.baloncestista = SpriteSet(a, {"idle": [f"bask_riv_dr_{i}" for i in range(1, 13)], "habla": ["bask_pie_s"]}, "sprites", ref=("idle", 0), fijo=True)
         self.enfermera = SpriteSet(a, {
             "idle": _n("enfermera_n", "quieto", 1), "der": _n("enfermera_n", "der", 8),
             "habla": _n("enfermera_n", "habla", 6), "enojada": _n("enfermera_n", "enojada", 4),
@@ -4213,7 +4434,7 @@ class GameEngine:
         self.change_scene("oficina")
 
     def ir_a_interrogatorio(self):
-        if self.inventory.count() >= PISTAS_MINIMAS:
+        if self.inventory.count() >= INTERROGATORIO_ABIERTO_DESDE:
             self.change_scene("interrogatorio")
         else:
             self.dialogue.load_sequence([{"speaker": "Teresa Lisbon (radio)", "text": f"Aún no, {{nombre}}. Solo tenemos {self.inventory.count()}/{PISTAS_MINIMAS} "
@@ -4276,9 +4497,9 @@ class GameEngine:
             if not falt:
                 texto = "Lo tenemos todo. Ve a la sala de interrogatorios y acusa al culpable, {nombre}."
             elif n >= PISTAS_MINIMAS:
-                texto = f"Ya podemos presionar al sospechoso, pero aún nos falta revisar: {', '.join(lugares[:2])}."
+                texto = f"Ya hay pruebas para condenar, pero cada pista descarta sospechosos. Aún nos falta revisar: {', '.join(lugares[:2])}."
             else:
-                texto = f"Llevamos {n}/{PISTAS_MINIMAS} pistas mínimas. Todavía queda por revisar: {', '.join(lugares[:2])}."
+                texto = f"Llevamos {n}/{PISTAS_MINIMAS} pruebas para poder condenar a alguien. Todavía queda por revisar: {', '.join(lugares[:2])}."
         return {"speaker": "Teresa Lisbon", "text": texto, "avatar": "lisbon_pensando" if k % 2 else "lisbon_seria"}
 
     def _cho(self, npc):
@@ -4375,9 +4596,9 @@ class GameEngine:
         if self.progreso.get("caso_resuelto"):
             return "Caso resuelto"
         if n < PISTAS_MINIMAS:
-            return f"Reúne {PISTAS_MINIMAS - n} pistas más para abrir el interrogatorio"
+            return f"Reúne {PISTAS_MINIMAS - n} pruebas más para poder condenar"
         if n < TOTAL_PISTAS:
-            return "Ve al interrogatorio o sigue buscando pistas"
+            return "Acusa al culpable o sigue descartando sospechosos"
         return "Acusa al culpable en la sala de interrogatorios"
 
     def dibujar_hud(self, screen):

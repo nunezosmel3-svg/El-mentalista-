@@ -91,3 +91,10 @@ RONDA 9
 - Despacho del decano: cuadros/diplomas alineados, globo y lampara sobre el escritorio, caja fuerte nueva.
 - Final: tras la detencion se ve la cinematica del Dr. Derivada (assets/06_final/cine_derivada_1..6.png) antes de la pantalla "Caso resuelto".
 - Sin usar aun: caja electrica pequena, puerta del hospital, hojas de Patrick driblando/corriendo y del rival driblando.
+
+RONDA 9b
+- Hospital: la habitacion nueva (fondos/esena_hospital_102.jpeg) es ahora la PRIMERA sala (escena "hospital", donde esta el Medico). Pediatria vuelve como estaba (fondos/esena_hospital_2.jpeg original) y conserva su carrito con la pista del informe (ahora con el acertijo de las 3 llaves, cuyo orden dice la enfermera Clara).
+- Baloncestista: recortado de nuevo con la transparencia original de las hojas (assets/02_aliados/personajes_nuevos/bask_pat_1..11, bask_riv_1..12, bask_pat_dr_1..12, bask_riv_dr_1..12 driblando, bask_pie y bask_pie_s). Capitan Rivas driblando en la cancha; en el reto, el que espera dribla y el que tira usa los fotogramas de tiro.
+- Tablero de hilos rojos (sala de investigacion): ahora esta vacio; su pista se cambio por el "Registro de acceso al despacho" y esta escondida en las cajas de evidencias (id interno pista_investigacion_tablero, sin renombrar).
+- Pasillo de la universidad: los casilleros animados van pegados a la pared izquierda (x=482) con el banner encima.
+- Acusacion (clase AccusationOverlay, lista SOSPECHOSOS en main.py): la sala de interrogatorios esta abierta desde el principio; hay 6 sospechosos y cada pista descarta a alguno. Acusar a un inocente, o al culpable con menos de PISTAS_MINIMAS (8) pruebas, es perder (pantalla "Caso perdido": volver a investigar o menu). El culpable nunca se descarta.
