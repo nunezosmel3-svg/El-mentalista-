@@ -78,3 +78,16 @@ RONDA 8
 - Hospital: pediatria vuelve a ser la primera sala tras el pasillo; la habitacion privada se alcanza desde el fondo de pediatria.
 - Transiciones de ascensor/escalera: disolucion pixelada de salida + banner + disolucion de entrada.
 - Cancha: cartel en la universidad que indica la entrada, suelo ajustado y mensaje al entrar.
+
+RONDA 9
+- Pasillo de ascensores: quitada la caja electrica; solo queda la del sotano (movida a la izquierda, x=1985, y ahora es un acertijo de fusibles). El armario del pasillo guarda ahora la pista de los cables.
+- Pasillo de la universidad: fondo nuevo (anterior en elementos/respaldo_reemplazados/esena_universidad_pasillo_ronda9.jpeg) y objetos aparte (assets/03_escenografia/objetos_escenarios/ob_u_*) con colision. Casilleros animados (esc_u_casilleros_anim_1..6) y papelera animada.
+- Animaciones de abrir: assets/03_escenografia/escondites/esc_<tipo>_anim_1..N (casilleros, puerta 104, baul militar, caja de carton, comoda, cama, gabinete, carrito, persianas, botiquin, libro, alfombra, papelera). Escondite las usa automaticamente.
+- Acertijos (clase PuzzleOverlay y diccionario PUZZLES en main.py; sprites puz_* en objetos_escenarios): caja fuerte (despacho, codigo 2348 = reloj 23:48), criptex (biblioteca, MATAN), fusibles (sotano), llaves (hospital 102), engranajes (laboratorio). Cada uno guarda una pista existente (el total sigue en 17).
+- Pistas falsas (FALSAS en main.py; sprites assets/03_escenografia/pistas_escena/falsa_*): reloj detenido, llave equivocada #104, carta manchada, lapiz de labios, huella falsa. No cuentan para las 17 pistas; progreso["falsas"].
+- Hospital: la primera habitacion ahora es la nueva habitacion 102 (esena_hospital_2; anterior en respaldo_reemplazados/esena_hospital_2_pediatria_ronda9.jpeg) con cama, gabinete, botiquin, persianas y carrito.
+- NPC: miran hacia Patrick cuando les hablas (WalkingNPC.draw).
+- Cancha: quitados los objetos; baloncestista "Capitan Rivas" (bask_pie, retrato baloncestista_retrato) reta a Patrick a 5 tiros libres (BasketOverlay). Si ganas entrega la pista del guante.
+- Despacho del decano: cuadros/diplomas alineados, globo y lampara sobre el escritorio, caja fuerte nueva.
+- Final: tras la detencion se ve la cinematica del Dr. Derivada (assets/06_final/cine_derivada_1..6.png) antes de la pantalla "Caso resuelto".
+- Sin usar aun: caja electrica pequena, puerta del hospital, hojas de Patrick driblando/corriendo y del rival driblando.

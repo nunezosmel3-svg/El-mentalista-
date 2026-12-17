@@ -38,7 +38,7 @@ LUGARES = {
     "laboratorio": "Laboratorio",
     "hospital": "Hospital · entrada",
     "pasillo_hospital": "Hospital · pasillo",
-    "esena_hospital_2": "Hospital · pediatría",
+    "esena_hospital_2": "Hospital · habitación 102",
     "esena_hospital_3": "Hospital · habitación privada",
     # --- lugares nuevos ---
     "universidad": "Universidad",
@@ -969,10 +969,26 @@ class Escondite:
         self.x, self.y = x, y
         self.img_c = self.img_a = None
         self.revisado = False
+        self.frames = None            # animacion de apertura: esc_<tipo>_anim_1..N (se reproduce una vez al abrir)
+        self.anim_i = 0.0
+        self.y_orden = None           # si se indica, se usa para ordenar el dibujado (p. ej. objeto sobre una mesa)
+        self.puzzle = None            # acertijo que hay que resolver antes de registrar el escondite
+        self.puzzle_ok = False
+        self.falsa = None             # id de pista falsa que contiene
         self.rect_visual = self.rect_colision = self.rect_interaccion = None
         if sprite:
             cerrado = engine.assets.load_sprite(f"esc_{sprite}_cerrado", "sprites")
             abierto = engine.assets.load_sprite(f"esc_{sprite}_abierto", "sprites")
+            marcos = []
+            for _i in range(1, 13):
+                _fr = engine.assets.load_sprite(f"esc_{sprite}_anim_{_i}", "sprites")
+                if not _fr:
+                    break
+                marcos.append(_fr)
+            if len(marcos) >= 2:
+                cerrado, abierto = marcos[0], marcos[-1]
+            else:
+                marcos = []
             if not cerrado:
                 cerrado = engine.assets.load_sprite(f"ob_{sprite}", "sprites")      # objetos de las hojas nuevas
                 abierto = None
@@ -986,7 +1002,14 @@ class Escondite:
                 self.img_c = pygame.transform.scale(cerrado, tam(cerrado))      # pixel-art: sin suavizado
                 self.img_a = pygame.transform.scale(abierto, tam(cerrado)) if abierto else self.img_c
                 self.rect_visual = self.img_c.get_rect(midbottom=(x, y))
-                ancho_base = int(self.img_c.get_width() * 0.8)
+                if marcos:
+                    self.frames = [pygame.transform.scale(m, tam(cerrado)) for m in marcos]
+                    br = self.img_c.get_bounding_rect()
+                    if br.w < 4:
+                        br = self.img_c.get_rect()
+                    ancho_base = int(br.w * 0.8)
+                else:
+                    ancho_base = int(self.img_c.get_width() * 0.8)
                 self.rect_colision = pygame.Rect(0, 0, ancho_base, 18)
                 self.rect_colision.midbottom = (x, y + 4)
                 self.rect_interaccion = self.rect_colision.inflate(40, 20)
@@ -995,6 +1018,9 @@ class Escondite:
                     self.rect_interaccion = pygame.Rect(r_.x, r_.y, r_.w, r_.h + alcance)
                 self.zona = pygame.Rect(self.rect_interaccion)
                 area = self.rect_visual.inflate(20, 20)
+                if marcos:       # el lienzo de la animacion es ancho (tapas que se abren): el area util es el cuerpo
+                    br = self.img_c.get_bounding_rect()
+                    area = pygame.Rect(self.rect_visual.x + br.x, self.rect_visual.y + br.y, br.w, br.h).inflate(20, 20)
         self.area = pygame.Rect(area) if area else pygame.Rect(self.zona.x, self.zona.y - 140, self.zona.w, self.zona.h + 140)
 
     @property
@@ -1005,7 +1031,15 @@ class Escondite:
         if not self.img_c:
             return
         abierto = bool(self.clue) and self.engine.inventory.has_item(self.clue)
-        img = self.img_a if abierto else self.img_c
+        if self.frames:
+            objetivo = (len(self.frames) - 1) if (abierto or self.revisado) else 0
+            if self.anim_i < objetivo:
+                self.anim_i = min(objetivo, self.anim_i + 0.2)
+            elif self.anim_i > objetivo:
+                self.anim_i = max(objetivo, self.anim_i - 0.2)
+            img = self.frames[min(len(self.frames) - 1, int(self.anim_i + 0.001))]
+        else:
+            img = self.img_a if abierto else self.img_c
         r = img.get_rect(midbottom=(int(self.x - cam), int(self.y)))
         screen.blit(img, r)
 
@@ -1106,11 +1140,13 @@ class WalkingNPC:
             idx = self.anim_tick // self.frame_ticks
         else:
             estado, flip, idx = self.pose, False, self.anim_tick // 40
+            if self.pausa > 0:         # te mira cuando le hablas
+                flip = scene.player_x < self.x - 6
         dlg = self.engine.dialogue
         if dlg.is_active and dlg.current_dialogue and dlg.current_dialogue.get("speaker", "") == self.name \
                 and self.sprites.tiene("habla"):
             estado = "burla" if (self.talk_count % 2 == 0 and self.sprites.tiene("burla")) else "habla"
-            flip, idx = False, self.anim_tick // 8
+            flip, idx = scene.player_x < self.x - 6, self.anim_tick // 8
         scene.draw_shadow(screen, self.x - cam, self.y, k)
         rect = self.sprites.draw(screen, estado, idx, self.x - cam, self.y, self.target_h, k, flip)
         self.altura_dibujada = rect.height
@@ -1148,6 +1184,600 @@ def crear_fondo_ajustado(engine, nombre, stretch=1.0, espejo=1, alternos=None):
     for i in range(espejo):
         total.blit(base if i % 2 == 0 else pygame.transform.flip(base, True, False), (i * w, 0))
     return total, w * espejo
+
+
+# ---------------------------------------------------------------------------
+#  ACERTIJOS Y MINIJUEGOS (capas modales que se abren sobre la escena actual)
+# ---------------------------------------------------------------------------
+class Overlay:
+    """Capa modal: recibe los eventos, se actualiza y se dibuja encima de la escena. Al terminar llama a al_cerrar(ok)."""
+
+    def __init__(self, engine, al_cerrar=None):
+        self.engine = engine
+        self.al_cerrar = al_cerrar
+        self.t = 0
+        self.terminado = False
+        self.ok = False
+
+    def cerrar(self, ok=False):
+        self.terminado = True
+        self.ok = ok
+
+    def handle(self, event):
+        pass
+
+    def update(self):
+        self.t += 1
+
+    def draw(self, screen):
+        pass
+
+
+def _boton(screen, engine, rect, texto, activo=True, color=(60, 90, 130)):
+    fondo = color if activo else (60, 60, 66)
+    pygame.draw.rect(screen, fondo, rect, border_radius=8)
+    pygame.draw.rect(screen, (230, 200, 130) if activo else (110, 110, 116), rect, 2, border_radius=8)
+    draw_text(screen, engine.font_med, texto, (255, 255, 255) if activo else (160, 160, 165),
+              (rect.centerx, rect.centery - 12), center=True)
+
+
+def _engranaje(screen, cx, cy, r, color, ang=0.0):
+    n = max(8, int(r / 4))
+    pts = []
+    for i in range(n * 2):
+        a = ang + math.pi * i / n
+        rr = r if (i % 2 == 0) else r * 0.80
+        pts.append((cx + math.cos(a) * rr, cy + math.sin(a) * rr))
+    pygame.draw.polygon(screen, color, pts)
+    pygame.draw.polygon(screen, (40, 28, 16), pts, 2)
+    pygame.draw.circle(screen, (70, 50, 30), (int(cx), int(cy)), max(4, int(r * 0.28)))
+    pygame.draw.circle(screen, (30, 20, 10), (int(cx), int(cy)), max(4, int(r * 0.28)), 2)
+
+
+PUZZLES = {
+    "caja_fuerte": dict(tipo="ruedas", titulo="Caja fuerte del decano", alfabeto="0123456789", clave="2348",
+                        spr=("puz_caja_1", "puz_caja_4"),
+                        pista="Cuatro cifras. Recuerda la hora (HHMM) a la que se paró el reloj de pie del despacho."),
+    "criptex": dict(tipo="ruedas", titulo="Criptex de los libros antiguos", alfabeto="ABCDEFGHIJKLMNOPQRSTUVWXYZ", clave="MATAN",
+                    spr=("puz_cripto_1", "puz_cripto_4"),
+                    pista="Cinco letras. Piensa en lo que decía la taza de la mesita: «Las matemáticas también…»"),
+    "fusibles": dict(tipo="fusibles", titulo="Caja de fusibles", orden=["rojo", "azul", "amarillo", "verde"],
+                     spr=("puz_fus_1", "puz_fus_3"),
+                     pista="El esquema pegado en la tapa dice: rojo → azul → amarillo → verde. Coloca cada fusible en su casilla."),
+    "llaves": dict(tipo="simbolos", titulo="Cerradura de tres símbolos", orden=["estrella", "triangulo", "circulo"],
+                   spr=("puz_llaves_1", "puz_llaves_3"),
+                   pista="La enfermera lo comentó: primero la estrella, después el triángulo y por último el círculo."),
+    "engranajes": dict(tipo="engranajes", titulo="Mecanismo de engranajes", tamanos=[3, 1, 2, 1],
+                       spr=("puz_engr_1", "puz_engr_3"),
+                       pista="Elige un engranaje de abajo y colócalo en la espiga del tamaño que le corresponde."),
+}
+
+FALSAS = {
+    "falsa_reloj": dict(nombre="Reloj de bolsillo detenido",
+                        jane="Un reloj de bolsillo parado a las diez y diez. Elegante, pero no es la hora del crimen.",
+                        aliado=("Teresa Lisbon", "lisbon_seria", "Pertenece a un coleccionista que lo olvidó años atrás, {nombre}. No encaja con nada.")),
+    "falsa_llave": dict(nombre="Llave equivocada (SÓTANO #104)",
+                        jane="Una llave con la etiqueta «SÓTANO #104». Qué raro: esa puerta es un trastero vacío.",
+                        aliado=("Kim Cho", "kim_cho", "Probé la llave en la puerta 104. Solo guarda material de limpieza. Pista falsa.")),
+    "falsa_carta": dict(nombre="Carta manchada",
+                        jane="Una carta empapada de café, con un sello de cera. Es correspondencia vieja, nada que ver.",
+                        aliado=("Teresa Lisbon", "lisbon_seria", "Es de hace diez años y va dirigida a otro profesor. Descartada, {nombre}.")),
+    "falsa_labios": dict(nombre="Pintalabios y pañuelo",
+                         jane="Un pintalabios rojo y un pañuelo con un beso. Romántico... y totalmente irrelevante.",
+                         aliado=("Kim Cho", "kim_cho", "La marca de labios es de una alumna que ya declaró. No tiene relación con el caso.")),
+    "falsa_huella": dict(nombre="Huella de bota #04",
+                         jane="Una huella de bota en el barro, con etiqueta #04. Qué conveniente que alguien la dejara aquí.",
+                         aliado=("Teresa Lisbon", "lisbon_seria", "Es un molde de prácticas del curso de criminalística. Hay que saber distinguirlas, {nombre}.")),
+}
+
+
+class PuzzleOverlay(Overlay):
+    """Acertijos con ratón/toque. Tipos: ruedas (cifras/letras), fusibles, simbolos, engranajes."""
+
+    def __init__(self, engine, clave, al_cerrar):
+        super().__init__(engine, al_cerrar)
+        self.cfg = PUZZLES[clave]
+        self.tipo = self.cfg["tipo"]
+        self.panel = pygame.Rect(120, 50, 1040, 620)
+        self.rect_cerrar = pygame.Rect(self.panel.right - 150, self.panel.y + 14, 130, 40)
+        self.msg, self.msg_t = "", 0
+        self.resuelto_t = 0
+        self.botones = []
+        self._spr = {}
+        getattr(self, "_ini_" + self.tipo)()
+
+    # --- utilidades ---
+    def _sprite(self, nombre, alto=None, ancho=None):
+        k = (nombre, alto, ancho)
+        if k not in self._spr:
+            im = self.engine.assets.load_sprite(nombre, "sprites")
+            if im and alto:
+                im = pygame.transform.scale(im, (max(1, int(im.get_width() * alto / im.get_height())), alto))
+            elif im and ancho:
+                im = pygame.transform.scale(im, (ancho, max(1, int(im.get_height() * ancho / im.get_width()))))
+            self._spr[k] = im
+        return self._spr[k]
+
+    def _aviso(self, texto, t=90):
+        self.msg, self.msg_t = texto, t
+
+    def _resolver(self):
+        self.resuelto_t = 70
+        self.engine.sfx("pista")
+
+    def _pista_texto(self):
+        c = self.cfg
+        return c["pista"]
+
+    # --- ruedas ---
+    def _ini_ruedas(self):
+        self.alf = self.cfg["alfabeto"]
+        self.rueda = [0] * len(self.cfg["clave"])
+
+    def _ruedas_geom(self):
+        n = len(self.rueda)
+        ancho, sep = 96, 24
+        x0 = self.panel.centerx - (n * ancho + (n - 1) * sep) // 2
+        y = self.panel.y + 290
+        return [(pygame.Rect(x0 + i * (ancho + sep), y, ancho, 90),
+                 pygame.Rect(x0 + i * (ancho + sep), y - 58, ancho, 48),
+                 pygame.Rect(x0 + i * (ancho + sep), y + 100, ancho, 48)) for i in range(n)]
+
+    def _ruedas_click(self, pos):
+        for i, (_c, arr, aba) in enumerate(self._ruedas_geom()):
+            if arr.collidepoint(pos):
+                self.rueda[i] = (self.rueda[i] + 1) % len(self.alf)
+                self.engine.sfx("click")
+                return True
+            if aba.collidepoint(pos):
+                self.rueda[i] = (self.rueda[i] - 1) % len(self.alf)
+                self.engine.sfx("click")
+                return True
+        if self._rect_abrir().collidepoint(pos):
+            self._ruedas_comprobar()
+            return True
+        return False
+
+    def _rect_abrir(self):
+        return pygame.Rect(self.panel.centerx - 110, self.panel.bottom - 62, 220, 48)
+
+    def _ruedas_comprobar(self):
+        if "".join(self.alf[i] for i in self.rueda) == self.cfg["clave"]:
+            self._resolver()
+        else:
+            self.engine.sfx("error")
+            self._aviso("No cede. La combinación no es correcta.")
+
+    # --- fusibles ---
+    COLORES_FUS = {"rojo": (220, 60, 50), "azul": (70, 110, 230), "amarillo": (240, 210, 60), "verde": (70, 200, 100)}
+
+    def _ini_fusibles(self):
+        self.ranuras = [None] * 4
+
+    def _fus_geom(self):
+        ranuras = [pygame.Rect(self.panel.x + 330 + i * 150, self.panel.y + 250, 110, 150) for i in range(4)]
+        sacos = [pygame.Rect(self.panel.x + 330 + i * 150, self.panel.y + 400, 110, 40) for i in range(4)]
+        return ranuras, sacos
+
+    def _fus_click(self, pos):
+        ranuras, _s = self._fus_geom()
+        for i, r in enumerate(ranuras):
+            if r.collidepoint(pos):
+                orden = [None] + list(self.COLORES_FUS.keys())
+                self.ranuras[i] = orden[(orden.index(self.ranuras[i]) + 1) % len(orden)]
+                self.engine.sfx("click")
+                return True
+        if self._rect_abrir().collidepoint(pos):
+            if self.ranuras == self.cfg["orden"]:
+                self._resolver()
+            else:
+                self.engine.sfx("error")
+                self._aviso("Chispazo. El circuito no se cierra: revisa el orden del esquema.")
+            return True
+        return False
+
+    # --- simbolos ---
+    def _ini_simbolos(self):
+        self.entrada = []
+
+    def _sim_geom(self):
+        return {s: pygame.Rect(self.panel.centerx - 255 + i * 180, self.panel.y + 250, 150, 150)
+                for i, s in enumerate(["triangulo", "estrella", "circulo"])}
+
+    def _sim_click(self, pos):
+        for s, r in self._sim_geom().items():
+            if r.collidepoint(pos):
+                self.entrada.append(s)
+                self.engine.sfx("click")
+                n = len(self.entrada)
+                if self.entrada[-1] != self.cfg["orden"][n - 1]:
+                    self.entrada = []
+                    self.engine.sfx("error")
+                    self._aviso("Clac. El mecanismo se reinicia: el orden no es ese.")
+                elif n == len(self.cfg["orden"]):
+                    self._resolver()
+                return True
+        return False
+
+    # --- engranajes ---
+    def _ini_engranajes(self):
+        self.huecos = [None] * 4           # que engranaje (indice) hay en cada espiga
+        self.sel = None
+        self.piezas = [3, 1, 2, 1]         # tamanos de las piezas sueltas (1 peq, 2 med, 3 grande)
+        self.colocadas = [False] * 4
+
+    def _eng_geom(self):
+        sp = self.panel
+        huecos = [(sp.x + 380, sp.y + 140), (sp.x + 580, sp.y + 125), (sp.x + 720, sp.y + 205), (sp.x + 490, sp.y + 225)]
+        piezas = [(sp.x + 330 + i * 140, sp.y + 385) for i in range(4)]
+        return huecos, piezas
+
+    RADIO = {1: 26, 2: 40, 3: 56}
+
+    def _eng_click(self, pos):
+        huecos, piezas = self._eng_geom()
+        for i, (cx, cy) in enumerate(piezas):
+            if not self.colocadas[i] and math.hypot(pos[0] - cx, pos[1] - cy) < self.RADIO[self.piezas[i]] + 8:
+                self.sel = None if self.sel == i else i
+                self.engine.sfx("click")
+                return True
+        for j, (cx, cy) in enumerate(huecos):
+            r = self.RADIO[self.cfg["tamanos"][j]]
+            if math.hypot(pos[0] - cx, pos[1] - cy) < r + 8:
+                if self.huecos[j] is not None:             # devolver la pieza
+                    self.colocadas[self.huecos[j]] = False
+                    self.huecos[j] = None
+                    return True
+                if self.sel is None:
+                    self._aviso("Elige primero un engranaje de abajo.", 60)
+                    return True
+                if self.piezas[self.sel] == self.cfg["tamanos"][j]:
+                    self.huecos[j] = self.sel
+                    self.colocadas[self.sel] = True
+                    self.sel = None
+                    self.engine.sfx("click")
+                    if all(h is not None for h in self.huecos):
+                        self._resolver()
+                else:
+                    self.engine.sfx("error")
+                    self._aviso("No encaja: ese engranaje es de otro tamaño.", 70)
+                return True
+        return False
+
+    # --- entrada ---
+    def handle(self, event):
+        if self.resuelto_t > 0:
+            return
+        if event.type == pygame.KEYDOWN:
+            if event.key == pygame.K_ESCAPE:
+                self.cerrar(False)
+            elif event.key in (pygame.K_RETURN, pygame.K_KP_ENTER) and self.tipo == "ruedas":
+                self._ruedas_comprobar()
+            return
+        if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            if self.rect_cerrar.collidepoint(event.pos):
+                self.cerrar(False)
+                return
+            getattr(self, {"ruedas": "_ruedas_click", "fusibles": "_fus_click", "simbolos": "_sim_click",
+                           "engranajes": "_eng_click"}[self.tipo])(event.pos)
+
+    def update(self):
+        self.t += 1
+        if self.msg_t > 0:
+            self.msg_t -= 1
+        if self.resuelto_t > 0:
+            self.resuelto_t -= 1
+            if self.resuelto_t == 0:
+                self.cerrar(True)
+
+    # --- dibujo ---
+    def draw(self, screen):
+        e = self.engine
+        sombra = pygame.Surface((ANCHO, ALTO), pygame.SRCALPHA)
+        sombra.fill((0, 0, 0, 170))
+        screen.blit(sombra, (0, 0))
+        draw_panel(screen, self.panel, (24, 22, 30), (220, 190, 130), 245, 14, 3)
+        draw_text(screen, e.font_big, self.cfg["titulo"], (250, 214, 120), (self.panel.x + 30, self.panel.y + 14))
+        _boton(screen, e, self.rect_cerrar, "Cerrar", True, (110, 60, 60))
+        resuelto = self.resuelto_t > 0
+        ancha = "cripto" in self.cfg["spr"][0]
+        sp = self._sprite(self.cfg["spr"][1 if resuelto else 0], alto=None if ancha else 150, ancho=330 if ancha else None)
+        if sp and self.tipo != "engranajes":
+            screen.blit(sp, sp.get_rect(center=(self.panel.centerx, self.panel.y + 150)))
+        getattr(self, "_dib_" + self.tipo)(screen, resuelto)
+        if self.tipo == "engranajes" and resuelto:
+            sp = self._sprite(self.cfg["spr"][1], alto=250)
+            if sp:
+                screen.blit(sp, sp.get_rect(center=(self.panel.centerx, self.panel.y + 190)))
+        # pista y mensajes
+        y = self.panel.bottom - 172
+        for l in wrap_text(e.font_small, "Pista: " + self._pista_texto(), self.panel.w - 80)[:3]:
+            draw_text(screen, e.font_small, l, (190, 200, 220), (self.panel.x + 40, y), shadow=False)
+            y += 22
+        if resuelto:
+            draw_text(screen, e.font_med, "¡Resuelto!", (140, 240, 160), (self.panel.centerx, self.panel.bottom - 100), center=True)
+        elif self.msg_t > 0:
+            draw_text(screen, e.font_med, self.msg, (255, 170, 150), (self.panel.centerx, self.panel.bottom - 100), center=True)
+
+    def _dib_ruedas(self, screen, resuelto):
+        e = self.engine
+        for i, (cuadro, arr, aba) in enumerate(self._ruedas_geom()):
+            pygame.draw.rect(screen, (235, 225, 190), cuadro, border_radius=8)
+            pygame.draw.rect(screen, (90, 70, 40), cuadro, 3, border_radius=8)
+            draw_text(screen, e.font_title, self.alf[self.rueda[i]], (40, 30, 20), (cuadro.centerx, cuadro.y + 6), shadow=False, center=True)
+            for r, arriba in ((arr, True), (aba, False)):
+                pygame.draw.rect(screen, (60, 90, 130), r, border_radius=8)
+                pygame.draw.rect(screen, (230, 200, 130), r, 2, border_radius=8)
+                c = r.center
+                pts = [(c[0], c[1] - 10), (c[0] - 16, c[1] + 8), (c[0] + 16, c[1] + 8)] if arriba else \
+                      [(c[0], c[1] + 10), (c[0] - 16, c[1] - 8), (c[0] + 16, c[1] - 8)]
+                pygame.draw.polygon(screen, (255, 255, 255), pts)
+        _boton(screen, e, self._rect_abrir(), "Abrir", not resuelto)
+
+    def _dib_fusibles(self, screen, resuelto):
+        e = self.engine
+        ranuras, sacos = self._fus_geom()
+        for i, r in enumerate(ranuras):
+            pygame.draw.rect(screen, (50, 56, 66), r, border_radius=8)
+            pygame.draw.rect(screen, (150, 160, 175), r, 3, border_radius=8)
+            c = self.ranuras[i]
+            if c:
+                f = pygame.Rect(r.x + 30, r.y + 18, 50, 114)
+                pygame.draw.rect(screen, self.COLORES_FUS[c], f, border_radius=10)
+                pygame.draw.rect(screen, (255, 255, 255), f, 2, border_radius=10)
+            else:
+                draw_text(screen, e.font_small, "vacío", (140, 145, 155), (r.centerx, r.centery - 10), center=True)
+            draw_text(screen, e.font_small, str(i + 1), (230, 210, 150), (r.centerx, r.y - 24), center=True)
+        draw_text(screen, e.font_small, "Pulsa una casilla para cambiar de color de fusible", (190, 200, 220),
+                  (self.panel.centerx, ranuras[0].bottom + 12), center=True)
+        _boton(screen, e, self._rect_abrir(), "Cerrar circuito", not resuelto)
+
+    def _dib_simbolos(self, screen, resuelto):
+        e = self.engine
+        for s, r in self._sim_geom().items():
+            pygame.draw.rect(screen, (150, 110, 50), r, border_radius=14)
+            pygame.draw.rect(screen, (240, 210, 130), r, 4, border_radius=14)
+            c, k = r.center, 46
+            if s == "triangulo":
+                pygame.draw.polygon(screen, (40, 28, 14), [(c[0], c[1] - k), (c[0] - k, c[1] + k * 0.8), (c[0] + k, c[1] + k * 0.8)])
+            elif s == "circulo":
+                pygame.draw.circle(screen, (40, 28, 14), c, k)
+            else:
+                pts = []
+                for i in range(10):
+                    a = -math.pi / 2 + i * math.pi / 5
+                    rr = k * (1.1 if i % 2 == 0 else 0.46)
+                    pts.append((c[0] + math.cos(a) * rr, c[1] + math.sin(a) * rr))
+                pygame.draw.polygon(screen, (40, 28, 14), pts)
+        draw_text(screen, e.font_small, f"Pulsados: {len(self.entrada)}/{len(self.cfg['orden'])}", (190, 200, 220),
+                  (self.panel.centerx, self.panel.y + 415), center=True)
+
+    def _dib_engranajes(self, screen, resuelto):
+        e = self.engine
+        huecos, piezas = self._eng_geom()
+        tablero = pygame.Rect(self.panel.x + 250, self.panel.y + 60, 580, 260)
+        pygame.draw.rect(screen, (120, 80, 40), tablero, border_radius=12)
+        pygame.draw.rect(screen, (220, 180, 90), tablero, 4, border_radius=12)
+        for j, (cx, cy) in enumerate(huecos):
+            r = self.RADIO[self.cfg["tamanos"][j]]
+            if self.huecos[j] is None:
+                pygame.draw.circle(screen, (70, 46, 24), (cx, cy), r)
+                pygame.draw.circle(screen, (30, 20, 10), (cx, cy), r, 3)
+            else:
+                _engranaje(screen, cx, cy, r, (225, 180, 70), self.t * 0.02 * (1 if j % 2 == 0 else -1))
+        for i, (cx, cy) in enumerate(piezas):
+            if self.colocadas[i]:
+                continue
+            r = self.RADIO[self.piezas[i]]
+            col = (225, 180, 70) if self.sel != i else (255, 240, 140)
+            _engranaje(screen, cx, cy, r, col)
+            if self.sel == i:
+                pygame.draw.circle(screen, (255, 255, 255), (cx, cy), r + 8, 2)
+
+
+class BasketOverlay(Overlay):
+    """Reto de tiros libres: 5 tiros cada uno. Se pulsa (clic / [E] / espacio) cuando el indicador pasa por la zona verde."""
+
+    TIROS = 5
+    HOOP = (1010, 250)
+
+    def __init__(self, engine, al_cerrar):
+        super().__init__(engine, al_cerrar)
+        import random as _r
+        self.rnd = _r.Random()
+        a = engine.assets
+        self.fondo = a.load_image("esena_universidad_cancha", (ANCHO, ALTO))
+        self.puntos = {"p": 0, "r": 0}
+        self.n = {"p": 0, "r": 0}
+        self.turno = "p"
+        self.fase = "intro"          # intro, apuntar, tiro, vuelo, resultado, fin
+        self.t_fase = 0
+        self.pos = 0.0
+        self.dir = 1
+        self.zona_c, self.zona_w = 0.5, 0.26
+        self.tiro_ok = False
+        self.texto = "¡Tiros libres! Cinco cada uno. Gana quien más canastas meta."
+        self.sx, self.suelo = 380, 650
+        self.bola = None
+        self.fr_p = self._cargar("bask_pat", (1, 2, 7, 8, 9, 10, 11), 0.72)
+        self.fr_r = self._cargar("bask_riv", (1, 2, 7, 8, 9, 10, 11, 12), 1.5)
+        self.seq = [0, 0, 1, 1, 1, 2, 3, 4, 5, 6]        # indices en la lista de frames del tirador
+        self.seq_t = 0
+        self.rect_cerrar = pygame.Rect(ANCHO - 170, 16, 140, 40)
+
+    def _cargar(self, pref, ids, f):
+        res = []
+        margen = None
+        for i in ids:
+            im = self.engine.assets.load_sprite(f"{pref}_{i}", "sprites")
+            if im:
+                if margen is None:       # el suelo se toma del primer fotograma (en el salto los pies suben)
+                    margen = int((im.get_height() - im.get_bounding_rect().bottom) * f)
+                im = pygame.transform.smoothscale(im, (max(1, int(im.get_width() * f)), max(1, int(im.get_height() * f))))
+                res.append((im, margen))
+        return res
+
+    def _cambiar(self, fase):
+        self.fase, self.t_fase = fase, 0
+
+    def _siguiente(self):
+        p, r = self.n["p"], self.n["r"]
+        if p >= self.TIROS and p == r and self.puntos["p"] != self.puntos["r"]:
+            self.ok = self.puntos["p"] > self.puntos["r"]
+            self._cambiar("fin")
+            return
+        self.turno = "r" if self.turno == "p" else "p"
+        if self.turno == "p":
+            self.zona_c = self.rnd.uniform(0.35, 0.65)
+        self._empezar_turno()
+
+    def _empezar_turno(self):
+        if self.turno == "p":
+            self.texto = f"Tu tiro {self.n['p'] + 1}. Pulsa cuando el indicador esté en la zona verde."
+            self.pos, self.dir = 0.0, 1
+            self._cambiar("apuntar")
+        else:
+            self.texto = "Turno del rival..."
+            self.tiro_ok = self.rnd.random() < 0.42
+            self.seq_t = 0
+            self._cambiar("tiro")
+
+    def _lanzar(self):
+        """Patrick suelta el balon: acierta si el indicador esta dentro de la zona."""
+        self.tiro_ok = abs(self.pos - self.zona_c) <= self.zona_w / 2
+        self.seq_t = 0
+        self._cambiar("tiro")
+
+    def handle(self, event):
+        if event.type == pygame.KEYDOWN:
+            if event.key == pygame.K_ESCAPE:
+                self.cerrar(False)
+            elif event.key in (pygame.K_e, pygame.K_SPACE, pygame.K_RETURN):
+                self._accion()
+        elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            if self.rect_cerrar.collidepoint(event.pos):
+                self.cerrar(False)
+            else:
+                self._accion()
+
+    def _accion(self):
+        if self.fase == "intro":
+            self.turno = "p"
+            self.zona_c = self.rnd.uniform(0.35, 0.65)
+            self._empezar_turno()
+        elif self.fase == "apuntar":
+            self._lanzar()
+        elif self.fase == "fin" and self.t_fase > 20:
+            self.cerrar(self.ok)
+
+    def update(self):
+        self.t += 1
+        self.t_fase += 1
+        if self.fase == "apuntar":
+            self.pos += 0.017 * self.dir
+            if self.pos >= 1.0:
+                self.pos, self.dir = 1.0, -1
+            elif self.pos <= 0.0:
+                self.pos, self.dir = 0.0, 1
+        elif self.fase == "tiro":
+            self.seq_t += 1
+            paso = self.seq_t // 4
+            if paso >= 5 and self.bola is None:         # el balon sale de las manos
+                self.bola = {"u": 0.0, "ok": self.tiro_ok, "t": 0}
+            if self.bola is not None:
+                self.bola["u"] = min(1.0, self.bola["u"] + 0.03)
+                if self.bola["u"] >= 1.0:
+                    self.bola["t"] += 1
+            if self.bola is not None and self.bola["t"] > 40:
+                quien = self.turno
+                self.n[quien] += 1
+                if self.tiro_ok:
+                    self.puntos[quien] += 1
+                self.texto = "¡Canasta!" if self.tiro_ok else "Falló..."
+                self.engine.sfx("pista" if self.tiro_ok and quien == "p" else "click")
+                self.bola = None
+                self._cambiar("resultado")
+        elif self.fase == "resultado" and self.t_fase > 55:
+            self._siguiente()
+
+    def _frame(self):
+        fr = self.fr_p if self.turno == "p" else self.fr_r
+        if not fr:
+            return None, 0
+        if self.fase == "tiro":
+            i = self.seq[min(self.seq_t // 4, len(self.seq) - 1)]
+        elif self.fase in ("apuntar", "intro"):
+            i = 0
+        else:
+            i = len(fr) - 1
+        return fr[min(i, len(fr) - 1)]
+
+    def _pos_bola(self):
+        b = self.bola
+        hx, hy = self.HOOP
+        x0, y0 = self.sx + 60, self.suelo - 300
+        u = b["u"]
+        if u < 1.0:
+            return (x0 + (hx - x0) * u, y0 + (hy - y0) * u - 4 * 170 * u * (1 - u))
+        k = b["t"]
+        if b["ok"]:
+            return (hx, hy + min(k, 30) * 3.2)
+        return (hx + k * 3.0, hy - 40 * math.sin(min(k, 20) / 20 * math.pi) + max(0, k - 10) * 5.5)
+
+    def draw(self, screen):
+        e = self.engine
+        if self.fondo:
+            screen.blit(self.fondo, (0, 0))
+        sombra = pygame.Surface((ANCHO, ALTO), pygame.SRCALPHA)
+        sombra.fill((0, 0, 0, 120))
+        screen.blit(sombra, (0, 0))
+        hx, hy = self.HOOP
+        pygame.draw.rect(screen, (235, 235, 240), (hx + 12, hy - 130, 14, 160), border_radius=3)         # poste y tablero
+        pygame.draw.rect(screen, (245, 245, 250), (hx + 4, hy - 120, 22, 110), border_radius=3)
+        pygame.draw.rect(screen, (200, 60, 50), (hx + 8, hy - 70, 14, 38), 2)
+        for k in range(-3, 4):                                                                          # red
+            pygame.draw.line(screen, (235, 235, 235), (hx - 34 + k * 10, hy + 2), (hx - 26 + k * 6, hy + 40), 2)
+        pygame.draw.ellipse(screen, (240, 110, 30), (hx - 36, hy - 8, 72, 16), 4)
+        # jugador
+        img, margen = self._frame()
+        if img:
+            screen.blit(img, img.get_rect(midbottom=(self.sx, self.suelo + margen)))
+        if self.bola is not None:
+            bx, by = self._pos_bola()
+            pygame.draw.circle(screen, (225, 105, 35), (int(bx), int(by)), 17)
+            pygame.draw.circle(screen, (60, 30, 15), (int(bx), int(by)), 17, 2)
+            pygame.draw.line(screen, (60, 30, 15), (int(bx) - 17, int(by)), (int(bx) + 17, int(by)), 2)
+            pygame.draw.arc(screen, (60, 30, 15), (int(bx) - 9, int(by) - 17, 18, 34), 0, math.pi * 2, 2)
+        # marcador
+        draw_panel(screen, pygame.Rect(30, 16, 520, 84), (20, 20, 30), (220, 190, 130), 235, 10, 3)
+        draw_text(screen, e.font_big, f"Patrick {self.puntos['p']}  -  {self.puntos['r']} Rival", (255, 255, 255), (50, 24))
+        draw_text(screen, e.font_small, f"Tiros: Patrick {self.n['p']}/{self.TIROS}   Rival {self.n['r']}/{self.TIROS}",
+                  (200, 210, 230), (50, 66))
+        _boton(screen, e, self.rect_cerrar, "Salir", True, (110, 60, 60))
+        # barra
+        if self.fase in ("apuntar", "tiro", "intro") and self.turno == "p":
+            barra = pygame.Rect(390, 118, 500, 30)
+            pygame.draw.rect(screen, (30, 30, 40), barra, border_radius=8)
+            zx = barra.x + int((self.zona_c - self.zona_w / 2) * barra.w)
+            pygame.draw.rect(screen, (70, 200, 100), (zx, barra.y, int(self.zona_w * barra.w), barra.h), border_radius=6)
+            pygame.draw.rect(screen, (230, 200, 130), barra, 2, border_radius=8)
+            px = barra.x + int(self.pos * barra.w)
+            pygame.draw.rect(screen, (255, 255, 255), (px - 4, barra.y - 8, 8, barra.h + 16), border_radius=3)
+        # texto
+        draw_panel(screen, pygame.Rect(240, ALTO - 64, 800, 48), (20, 20, 30), (220, 190, 130), 235, 10, 2)
+        txt = self.texto
+        if self.fase == "intro":
+            txt += "  [Clic para empezar]"
+        draw_text(screen, e.font_med, txt, (255, 255, 255), (ANCHO // 2, ALTO - 55), center=True)
+        if self.fase == "fin":
+            r = pygame.Rect(340, 250, 600, 200)
+            draw_panel(screen, r, (20, 24, 34), (220, 190, 130), 245, 14, 3)
+            gana = self.ok
+            draw_text(screen, e.font_big, "¡Le ganaste al rival!" if gana else "El rival gana esta vez", (140, 240, 160) if gana else (255, 170, 150),
+                      (r.centerx, r.y + 30), center=True)
+            draw_text(screen, e.font_med, f"Marcador final: {self.puntos['p']} - {self.puntos['r']}", (255, 255, 255), (r.centerx, r.y + 90), center=True)
+            draw_text(screen, e.font_small, "Clic para continuar" if gana else "Clic para salir (puedes pedir la revancha)",
+                      (200, 210, 230), (r.centerx, r.y + 140), center=True)
 
 
 class ExplorableScene(Scene):
@@ -1244,12 +1874,18 @@ class ExplorableScene(Scene):
         """Zona del fondo que se puede registrar (sin sprite)."""
         return self.add_escondite(Escondite(self.engine, nombre, zona, clue=clue, vacio=vacio, area=area))
 
-    def add_cont(self, tipo, x, y, altura, nombre, clue=None, vacio=None, bloquea=True):
-        """Contenedor con sprite (papelera, caja, armario...) colocado en el suelo."""
+    def add_cont(self, tipo, x, y, altura, nombre, clue=None, vacio=None, bloquea=True,
+                 puzzle=None, falsa=None, y_orden=None, zona=None):
+        """Contenedor con sprite (papelera, caja, armario...) colocado en el suelo.
+        puzzle: acertijo previo (PUZZLES). falsa: id de pista falsa (FALSAS). y_orden: orden de dibujado
+        (objeto sobre una mesa). zona: rectangulo desde el que se alcanza (objetos en pared o sobre muebles)."""
         e = self.add_escondite(Escondite(self.engine, nombre, (x - 40, y - 24, 80, 44), sprite=tipo, x=x, y=y,
                                          altura=altura, clue=clue, vacio=vacio, alcance=0 if bloquea else 60))
         if e.img_c is None:
             return e
+        e.puzzle, e.falsa, e.y_orden = puzzle, falsa, y_orden
+        if zona:
+            e.zona = pygame.Rect(zona)
         if bloquea:
             self.obstacles.append(pygame.Rect(e.rect_colision))
         return e
@@ -1468,8 +2104,15 @@ class ExplorableScene(Scene):
 
     def registrar(self, s):
         """Registrar un escondite: si guarda una pista se recoge; si no, Jane lo descarta."""
+        if s.puzzle and not s.puzzle_ok:         # primero hay que resolver el acertijo
+            self.engine.sfx("click")
+            self.engine.abrir_overlay(PuzzleOverlay(self.engine, s.puzzle, lambda ok, s=s: self._tras_puzzle(s, ok)))
+            return
         s.revisado = True
         self.engine.sfx("click")
+        if s.falsa:
+            self.engine.dar_falsa(s.falsa)
+            return
         if s.clue:
             for c in self.pistas:
                 if c.id == s.clue:
@@ -1477,7 +2120,16 @@ class ExplorableScene(Scene):
                     return
         self.engine.dialogue.load_sequence([{"speaker": "Patrick Jane", "text": s.vacio, "avatar": "patrick_jane"}])
 
+    def _tras_puzzle(self, s, ok):
+        if ok:
+            s.puzzle_ok = True
+            self.registrar(s)
+
     def hablar(self, npc):
+        if getattr(npc, "al_hablar", None):        # NPC con comportamiento propio (p. ej. el reto de baloncesto)
+            npc.pausa = 240
+            npc.al_hablar(self, npc)
+            return
         npc.pausa = 240
         dialogo = self.engine.dialogo_npc(npc)
         npc.talk_count += 1
@@ -1566,7 +2218,7 @@ class ExplorableScene(Scene):
         ents = [(p.y, 0, p) for p in self.props]
         ents += [(c.y, 1, c) for c in self.pistas if not self.engine.inventory.has_item(c.id) and not c.oculta
                  and (not c.sutil or abs(c.x - self.player_x) < 260)]
-        ents += [(s.y, 0, s) for s in self.escondites if s.img_c]
+        ents += [((s.y_orden if s.y_orden is not None else s.y), 0, s) for s in self.escondites if s.img_c]
         ents += [(n.y, 2, n) for n in self.npcs]
         ents.append((self.player_y, 3, None))
         ents.sort(key=lambda e: (e[0], e[1]))
@@ -2021,9 +2673,10 @@ class HallScene(ExplorableScene):
         self.add_prop("pista_huellas_b", 1560, 655, k=1.0, bloquea=False, decor=True)
         self.add_luz("luz_aplique_pared", 1120, 150, 150, 70)
         self.add_luz("luz_aplique_pared", 2190, 150, 150, 70)
-        self.add_cont("armario", 960, 525, 150, "Armario de mantenimiento", vacio="Fregonas, cubos y un cartel de «suelo mojado». Nada raro.")
-        pass  # (reemplazada por la caja nueva) self.add_cont("caja_electrica", 2150, 530, 125, "Caja de conexiones del ascensor", clue="pista_pasillo_cables", bloquea=False)
-        self.add_cont("caja_electrica", 2150, 530, 125, "Caja de conexiones del ascensor", clue="pista_pasillo_cables", bloquea=False)
+        # (a peticion) se quita la caja electrica del pasillo: solo queda la del sotano. Los cables cortados se guardan en el armario de mantenimiento
+        self.add_cont("armario", 960, 525, 150, "Armario de mantenimiento", clue="pista_pasillo_cables")
+        pass  # (quitada a peticion) self.add_cont("caja_electrica", 2150, 530, 125, "Caja de conexiones del ascensor", clue="pista_pasillo_cables", bloquea=False)
+        self.marcar_sutil("pista_pasillo_cables")
         self.marcar_sutil("pista_pasillo_huellas")
         self.add_cont("papelera", 1120, 645, 85, "Papelera", vacio="Vasos de café y un ticket de aparcamiento.")
         self.add_cont("caja_archivo", 2350, 615, 62, "Caja de cartón", vacio="Bombillas de repuesto. Nada más.")
@@ -2108,8 +2761,13 @@ class ArchiveScene(ExplorableScene):
         self.add_prop("ob_s_tablero", 1570, 305, altura=110, bloquea=False, decor=True)
         self.add_cont("s_escritorio", 1570, 508, 190, "Mesa de trabajo", vacio="Una lámpara encendida y notas sin sentido. Alguien trabajó aquí hace poco.")
         self.add_cont("s_papelera", 1790, 602, 90, "Papelera", vacio="Papeles triturados y un vaso roto. Nada útil.", bloquea=False)
-        self.add_cont("caja_electrica_n", 2075, 492, 400, "Caja de fusibles", clue="pista_archivo_tarjeta", bloquea=False)   # pegada a la pared, a la derecha de la puerta
-        self.add_cont("s_baul", 1960, 650, 65, "Baúl militar", vacio="Material de oficina viejo.")
+        self.add_cont("caja_electrica_n", 1985, 492, 400, "Caja de fusibles", clue="pista_archivo_tarjeta", bloquea=False,
+                      puzzle="fusibles")   # movida a la izquierda para que se vea entera; pegada a la pared, a la derecha de la puerta
+        self.add_cont("s_baul", 1960, 650, 65, "Baúl militar", vacio="Material de oficina viejo.", falsa="falsa_llave")
+        self.add_cont("s_puerta", 1817, 478, 300, "Puerta 104", vacio="Puerta 104: un trastero vacío, cerrado desde hace años. Nada que ver con el caso.",
+                      bloquea=False, zona=(1740, 520, 160, 120))     # animacion de apertura sobre la puerta pintada del fondo
+        self.add_cont("s_caja_carton", 1110, 655, 62, "Caja de cartón", vacio="Facturas y carpetas sin rotular. Nada útil.")
+        self.add_cont("s_comoda", 1250, 648, 100, "Cómoda de cajones", vacio="Cinta, clavos y un martillo. Nada fuera de lugar.")
         self.add_npc(WalkingNPC(e, "Kim Cho", e.cho, 960, 1240, 660, target_h=290,
                                 portrait="kim_cho", pose="linterna", rol="cho", speed=1.0))
 
@@ -2240,9 +2898,12 @@ class LibraryScene(ExplorableScene):
         self.add_prop("ob_b_atizadores", 140, 560, altura=95, bloquea=False)
         self.add_prop("ob_b_pantalla_chimenea", 60, 585, altura=75, bloquea=False)
         self.add_prop("ob_b_puf_a", 650, 670, altura=70)
-        self.add_cont("b_libros_banco", 860, 600, 85, "Libros de aspecto antiguo", clue="evidencia_notas_matematicas", bloquea=False)
+        self.add_cont("b_libros_banco", 860, 600, 85, "Libros de aspecto antiguo", clue="evidencia_notas_matematicas", bloquea=False,
+                      puzzle="criptex")
         # centro: escritorio del bibliotecario
-        self.add_cont("b_escritorio", 1100, 620, 240, "Escritorio del bibliotecario", vacio="Fichas de préstamo. Ninguna sospechosa.")
+        self.add_cont("b_escritorio", 1100, 620, 240, "Escritorio del bibliotecario", vacio="Fichas de préstamo. Ninguna sospechosa.", falsa="falsa_reloj")
+        self.add_cont("b_libro", 760, 690, 55, "Libro sobre el suelo", vacio="Una novela de misterio con el final arrancado. Casi graciosa.", bloquea=False)
+        self.add_cont("b_alfombra", 1260, 700, 70, "Alfombra enrollada", vacio="Solo polvo debajo de la alfombra. Nada escondido.", bloquea=False)
         # derecha
         self.add_cont("b_globo", 1420, 585, 150, "Globo terráqueo", vacio="Gira sin ruido. Ningún país tiene un doble fondo.")
         self.add_prop("ob_b_puf_b", 1330, 672, altura=70)
@@ -2309,11 +2970,11 @@ class LabScene(ExplorableScene):
         self.spawn_default = (200, 630)
         self.add_portal((20, 490, 150, 215), "oficina", "Volver a la oficina", spawn=(1300, 620))
         self.add_cont("l_tanque", 340, 520, 235, "Tanque de contención", vacio="Una silueta flotando en líquido azul. Mejor no mirarla mucho.")
-        self.add_cont("l_mesa_quimica", 640, 520, 165, "Mesa de química", vacio="Probetas ordenadas y un mechero apagado. Aquí no hay nada oculto.")
+        self.add_cont("l_mesa_quimica", 640, 520, 165, "Mesa de química", vacio="Probetas ordenadas y un mechero apagado. Aquí no hay nada oculto.", falsa="falsa_huella")
         self.add_cont("l_escritorio_pc", 930, 525, 170, "Estación de análisis", vacio="Una red neuronal dibujada en pantalla. Nada que podamos usar.")
         self.add_cont("l_mesa_incubadora", 1210, 525, 175, "Incubadora", vacio="Girada a mano hace poco, pero vacía.")
         self.add_cont("l_brazo_robot", 1470, 522, 170, "Brazo robótico", vacio="Apagado. Ningún cajón, ningún doble fondo.")
-        self.add_cont("l_carro", 790, 672, 120, "Carro de instrumental", clue="evidencia_tubo_ensayo", bloquea=False)
+        self.add_cont("l_carro", 790, 672, 120, "Carro de instrumental", clue="evidencia_tubo_ensayo", bloquea=False, puzzle="engranajes")
         self.marcar_sutil("evidencia_tubo_ensayo")      # escondida en la bandeja inferior del carro: sin destellos
         self.add_npc(WalkingNPC(e, "Kim Cho", e.cho, 930, 1210, 650, target_h=290,
                                 portrait="kim_cho", pose="linterna", rol="cho", speed=1.0))
@@ -2381,7 +3042,7 @@ class HospitalCorridorScene(ExplorableScene):
         self.spawn_default = (160, 620)
         self.add_portal((40, 470, 120, 235), "hospital", "Volver a la entrada del hospital", spawn="fin")
         # pediatría es la primera sala (como estaba); la habitación privada se alcanza desde el fondo de pediatría
-        self.add_portal((self.world_w - 300, 470, 240, 235), "esena_hospital_2", "Entrar a pediatría", spawn=(160, 620))
+        self.add_portal((self.world_w - 300, 470, 240, 235), "esena_hospital_2", "Entrar a la habitación 102", spawn=(160, 620))
 
     def spawn_al_volver(self):
         return "fin"
@@ -2390,7 +3051,7 @@ class HospitalCorridorScene(ExplorableScene):
         if "pasillo_h" not in self.engine.visitadas:
             self.engine.visitadas.add("pasillo_h")
             self.engine.dialogue.load_sequence([
-                {"speaker": "Patrick Jane", "text": "Estamos en el pasillo del hospital. Avanza hasta el fondo para llegar a pediatría.", "avatar": "patrick_jane"}])
+                {"speaker": "Patrick Jane", "text": "Estamos en el pasillo del hospital. Avanza hasta el fondo para llegar a la habitación 102.", "avatar": "patrick_jane"}])
 
 
 class HospitalInteriorScene(ExplorableScene):
@@ -2398,7 +3059,7 @@ class HospitalInteriorScene(ExplorableScene):
 
     def __init__(self, engine):
         bg, w = crear_fondo_ajustado(engine, "esena_hospital_2")
-        super().__init__(engine, "esena_hospital_2", bg, w, floor=(458, 705), margen=(60, 60), smin=0.85)
+        super().__init__(engine, "esena_hospital_2", bg, w, floor=(505, 712), margen=(60, 60), smin=0.85)
 
     def build_objetos(self):
         """Pediatria con fondo nuevo (vacio): objetos recortados de la hoja infantil."""
@@ -2429,8 +3090,35 @@ class HospitalInteriorScene(ExplorableScene):
                 target_h=275, portrait="secundario_enfermera", pose="idle", speed=1.4))
             enf.frame_ticks = 9
 
+    def build_habitacion_102(self):
+        """Primera habitacion del hospital (fondo nuevo, una sola pantalla) con los objetos animados de la hoja nueva."""
+        e = self.engine
+        self.spawn_default = (160, 630)
+        self.add_portal((10, 560, 150, 152), "pasillo_hospital", "Volver al pasillo", spawn="fin", flecha_dir="izq")
+        self.add_portal((1090, 520, 160, 120), "esena_hospital_3", "Entrar a la habitación privada", spawn=(1770, 650), flecha_dir="arriba")
+        self.add_muro_diagonal(250, 497, 0, 600, "izq")       # paredes inclinadas pintadas en el fondo
+        self.add_muro_diagonal(1085, 497, 1280, 585, "der")
+        self.add_cont("h_cama", 345, 600, 178, "Cama de hospital", vacio="Sábanas arrugadas: alguien durmió aquí hace poco. Nada oculto.")
+        self.add_cont("h_gabinete", 520, 572, 125, "Gabinete médico", vacio="Gasas, guantes y un termómetro. Nada de interés.", falsa="falsa_carta")
+        self.add_cont("h_botiquin", 645, 345, 105, "Botiquín de pared", vacio="Vendas, suero y analgésicos. Nada que ver con el caso.",
+                      bloquea=False, zona=(580, 520, 130, 100))
+        self.add_cont("h_persianas", 955, 352, 122, "Persianas", vacio="Las persianas dejan pasar la luz. Nada escondido tras ellas.",
+                      bloquea=False, zona=(890, 520, 130, 100))
+        self.add_cont("h_carrito", 840, 645, 125, "Carrito médico", clue="pista_hospital_informe", bloquea=False, puzzle="llaves")
+        if e.enfermera.frames:
+            enf = self.add_npc(WalkingNPC(
+                e, "Enfermera Clara", e.enfermera, 420, 760, 690,
+                ["Perdone, esta planta es solo para personal... ah, usted es el consultor.",
+                 "El carrito del monitor lo revisan cada noche. Esa noche alguien lo movió.",
+                 "Si va a abrir el carrito, recuerde el orden de la cerradura: primero la estrella, después el triángulo y por último el círculo.",
+                 "Yo solo hago mi ronda. Pero hay un informe que no debería estar ahí."],
+                target_h=275, portrait="secundario_enfermera", pose="idle", speed=1.4))
+            enf.frame_ticks = 9
+
     def build(self):
-        self.build_objetos()       # fondo nuevo + objetos recortados. Lo que sigue es la version anterior (respaldo, ya no se ejecuta)
+        self.build_habitacion_102()       # fondo nuevo (primera habitacion) + objetos animados
+        return
+        self.build_objetos()       # pediatria: version anterior (respaldo, ya no se ejecuta)
         return
         self.spawn_default = (160, 620)
         self.add_portal((40, 440, 120, 265), "pasillo_hospital", "Volver al pasillo", spawn="fin")
@@ -2448,7 +3136,7 @@ class HospitalInteriorScene(ExplorableScene):
         if "h2" not in self.engine.visitadas:
             self.engine.visitadas.add("h2")
             self.engine.dialogue.load_sequence([
-                {"speaker": "Patrick Jane", "text": "Pediatría. Un lugar demasiado alegre para guardar un secreto tan oscuro.", "avatar": "patrick_jane"}])
+                {"speaker": "Patrick Jane", "text": "La habitación 102. Demasiado limpia para no esconder algo.", "avatar": "patrick_jane"}])
 
 
 class HospitalRoomScene3(ExplorableScene):
@@ -2481,7 +3169,7 @@ class HospitalRoomScene3(ExplorableScene):
         self.build_objetos()       # fondo nuevo + objetos recortados. Lo que sigue es la version anterior (respaldo, ya no se ejecuta)
         return
         self.spawn_default = (160, 620)
-        self.add_portal((40, 445, 120, 260), "esena_hospital_2", "Volver a pediatría", spawn="fin")
+        self.add_portal((40, 445, 120, 260), "esena_hospital_2", "Volver a la habitación 102", spawn="fin")
         self.add_hot("Bajo la cama", (740, 640, 350, 60), area=(735, 330, 350, 310), clue="pista_hospital_vidrio")
         self.add_hot("Mesita izquierda", (600, 550, 140, 50), area=(615, 400, 120, 150), vacio="Un retrato y una pastillera vacía.")
         self.add_hot("Mesita derecha", (1085, 550, 140, 50), area=(1085, 400, 130, 150), vacio="La lámpara funciona. El cajón está vacío.")
@@ -2496,9 +3184,9 @@ class HospitalRoomScene3(ExplorableScene):
         p = getattr(self, "_puerta", None)
         if p is not None:       # la puerta devuelve a donde vinimos: pasillo (primera habitación) o pediatría
             if self.engine.escena_previa == "esena_hospital_2":
-                p.destino, p.etiqueta, p.spawn = "esena_hospital_2", "Volver a pediatría", "fin"
+                p.destino, p.etiqueta, p.spawn = "esena_hospital_2", "Volver a la habitación 102", "fin"
             else:
-                p.destino, p.etiqueta, p.spawn = "esena_hospital_2", "Volver a pediatría", "fin"
+                p.destino, p.etiqueta, p.spawn = "esena_hospital_2", "Volver a la habitación 102", "fin"
         if "h3" not in self.engine.visitadas:
             self.engine.visitadas.add("h3")
             self.engine.dialogue.load_sequence([
@@ -2542,9 +3230,42 @@ class UniversityHallScene(ExplorableScene):
 
     def __init__(self, engine):
         bg, w = crear_fondo_ajustado(engine, "esena_universidad_pasillo")
-        super().__init__(engine, "universidad_pasillo", bg, w, floor=(520, 712), margen=(60, 60), smin=0.85)
+        super().__init__(engine, "universidad_pasillo", bg, w, floor=(580, 712), margen=(60, 60), smin=0.85)
+
+    def build_pasillo_uni(self):
+        """Pasillo con fondo nuevo (vacio): bancos, plantas, tablones... como objetos aparte con su colision."""
+        e = self.engine
+        self.spawn_default = (300, 650)
+        self.obstacles.append(pygame.Rect(1800, 560, 225, 75))          # casilleros pintados del fondo (derecha)
+        self.add_portal((30, 600, 170, 112), "universidad", "Salir al patio de la universidad", spawn=(860, 600), flecha_dir="izq")
+        self.add_portal((1380, 520, 130, 100), "despacho_decano", "Entrar al despacho del decano",
+                        spawn=(260, 650), sfx="puerta", flecha_dir="arriba")
+        # pared (sin colision)
+        self.add_prop("ob_u_banner", 450, 385, altura=250, bloquea=False, decor=True)
+        self.add_prop("ob_u_tablon_1", 690, 392, altura=88, bloquea=False, decor=True)
+        self.add_prop("ob_u_tablon_2", 1625, 405, altura=112, bloquea=False, decor=True)
+        self.add_prop("ob_u_aulas", 1010, 178, altura=30, bloquea=False, decor=True)
+        self.add_prop("ob_u_placa101", 1405, 262, altura=22, bloquea=False, decor=True)
+        # suelo (con colision)
+        self.add_prop("ob_u_planta_1", 70, 625, altura=170)
+        self.add_prop("ob_u_banco_1", 260, 672, altura=105)
+        self.add_cont("u_casilleros", 700, 592, 215, "Casillero con candado", clue="pista_universidad_pasillo_apuntes")   # con animacion de apertura
+        self.add_prop("ob_u_planta_2", 1120, 602, altura=150)
+        self.add_prop("ob_u_planta_3", 1560, 618, altura=150)
+        self.add_prop("ob_u_banco_2", 1710, 660, altura=88)
+        self.add_cont("papelera", 1930, 692, 90, "Papelera", vacio="Papel de caramelo y apuntes tachados sin valor.", falsa="falsa_labios")
+        _e = self.engine
+        if _e.profesor.frames:
+            self.add_npc(WalkingNPC(
+                _e, "Profesor Ortega", _e.profesor, 900, 1250, 660,
+                ["Ah, el detective. Disculpe el desorden, entrego notas esta semana.",
+                 "El Dr. Derivada era muy... puntual. Siempre cerraba su despacho a las once y cuarenta.",
+                 "Si busca apuntes, mire los casilleros. Los alumnos dejan de todo."],
+                target_h=270, portrait="secundario_profesor", pose="idle", speed=1.2))
 
     def build(self):
+        self.build_pasillo_uni()       # fondo nuevo + objetos aparte. Lo que sigue es la version anterior (respaldo, ya no se ejecuta)
+        return
         self.spawn_default = (300, 650)
         self.obstacles += [pygame.Rect(130, 575, 340, 40), pygame.Rect(30, 595, 95, 25),
                            pygame.Rect(1695, 550, 90, 25), pygame.Rect(1800, 500, 223, 140)]
@@ -2579,13 +3300,54 @@ class UniversityCourtScene(ExplorableScene):
             self.engine.dialogue.load_sequence([
                 {"speaker": "Patrick Jane", "text": "La cancha de baloncesto. Alguien dejó una bolsa del equipo cerca de las gradas.", "avatar": "patrick_picaro"}])
 
+    def _hablar_rival(self, scene, npc):
+        e = self.engine
+        av = "baloncestista_retrato"
+        if e.inventory.has_item("pista_cancha_guante"):
+            e.dialogue.load_sequence([{"speaker": "Capitán Rivas", "text": "Un trato es un trato, detective. Ya tienes lo que sabía. ¿Otra ronda por pura diversión?", "avatar": av}],
+                                     on_end=lambda: e.abrir_overlay(BasketOverlay(e, lambda ok: None)))
+            return
+        if not getattr(self, "_reto_visto", False):
+            self._reto_visto = True
+            seq = [{"speaker": "Capitán Rivas", "text": "Así que tú eres el famoso Patrick Jane. Dicen que lees la mente de la gente.", "avatar": av},
+                   {"speaker": "Patrick Jane", "text": "Y tú tienes cara de saber algo que no me quieres contar.", "avatar": "patrick_picaro"},
+                   {"speaker": "Capitán Rivas", "text": "Quizá. Te propongo un trato: cinco tiros libres cada uno. Si me ganas, te cuento lo que vi anoche en esta cancha.", "avatar": av}]
+        else:
+            seq = [{"speaker": "Capitán Rivas", "text": "¿Revancha? Cinco tiros cada uno. Cuando quieras.", "avatar": av}]
+        e.dialogue.load_sequence(seq, on_end=lambda: e.abrir_overlay(BasketOverlay(e, self._fin_reto)))
+
+    def _fin_reto(self, ok):
+        e = self.engine
+        av = "baloncestista_retrato"
+        if not ok:
+            e.dialogue.load_sequence([{"speaker": "Capitán Rivas", "text": "¡Canasta limpia! Otra vez será, detective. Habla conmigo si quieres la revancha.", "avatar": av}])
+            return
+        seq = [{"speaker": "Capitán Rivas", "text": "Está bien, me ganaste. Anoche vi a alguien meter un guante de látex en la bolsa del equipo. Tomo esto: lo guardé para ti.", "avatar": av}]
+        e.dialogue.load_sequence(seq, on_end=self._dar_guante)
+
+    def _dar_guante(self):
+        for c in self.pistas:
+            if c.id == "pista_cancha_guante":
+                self.inspeccionar(c)
+                return
+
     def build(self):
         self.spawn_default = (240, 640)
         self.obstacles += [pygame.Rect(20, 500, 100, 50), pygame.Rect(1965, 500, 100, 50)]
         self.add_portal((60, 560, 120, 150), "universidad", "Volver al patio de la universidad", spawn=(1560, 640), flecha_dir="izq")
-        self.add_cont("papelera", 560, 575, 85, "Papelera", vacio="Botellas de agua vacías.")
-        self.add_cont("caja", 1500, 585, 70, "Caja de balones", vacio="Balones pinchados. Ninguna pista.")
-        self.add_cont("baul", 1000, 550, 70, "Bolsa del equipo", clue="pista_cancha_guante")
+        pass  # (quitado a peticion) self.add_cont("papelera", 560, 575, 85, "Papelera", vacio="Botellas de agua vacías.")
+        pass  # (quitado a peticion) self.add_cont("caja", 1500, 585, 70, "Caja de balones", vacio="Balones pinchados. Ninguna pista.")
+        pass  # (quitado a peticion; la pista del guante ahora es el premio del reto) self.add_cont("baul", 1000, 550, 70, "Bolsa del equipo", clue="pista_cancha_guante")
+        for c in self.pistas:
+            if c.id == "pista_cancha_guante":
+                c.oculta = True        # no esta en el suelo: la entrega el baloncestista si le ganas
+        e = self.engine
+        if e.baloncestista.frames:
+            rival = self.add_npc(WalkingNPC(
+                e, "Capitán Rivas", e.baloncestista, 1000, 1000, 640,
+                ["¿Eres el detective? Yo juego baloncesto, no a los misterios.", "Te reto a unos tiros libres."],
+                target_h=300, portrait="baloncestista_retrato", pose="idle", speed=0.0))
+            rival.al_hablar = self._hablar_rival
         pass  # (quitado por exceso de objetos) self.add_cont("caja_archivo", 1700, 625, 62, "Caja de marcadores", vacio="Cuadernos de anotaciones de partidos.")
         pass  # (quitado por exceso de objetos) self.add_cont("papelera", 1250, 645, 85, "Papelera", vacio="Cinta adhesiva usada.")
 
@@ -2607,18 +3369,21 @@ class DeanOfficeScene(ExplorableScene):
         # pared (sin colision), alineados sobre los muebles
         self.add_prop("ob_d_cartel", 95, 190, altura=55, bloquea=False, decor=True)
         self.add_prop("ob_d_mapa", 265, 150, altura=85, bloquea=False, decor=True)
-        self.add_prop("ob_d_retrato_a", 500, 150, altura=85, bloquea=False, decor=True)
-        self.add_prop("ob_d_retrato_b", 620, 150, altura=85, bloquea=False, decor=True)
-        self.add_prop("ob_d_diploma_a", 850, 150, altura=55, bloquea=False, decor=True)
-        self.add_prop("ob_d_diploma_b", 920, 150, altura=50, bloquea=False, decor=True)
+        self.add_prop("ob_d_retrato_a", 510, 150, altura=85, bloquea=False, decor=True)      # cuadros centrados sobre la libreria central (eje 560)
+        self.add_prop("ob_d_retrato_b", 610, 150, altura=85, bloquea=False, decor=True)
+        self.add_prop("ob_d_diploma_a", 820, 138, altura=55, bloquea=False, decor=True)      # diplomas centrados sobre la libreria pequena (eje 870), mismo nivel
+        self.add_prop("ob_d_diploma_b", 920, 138, altura=50, bloquea=False, decor=True)
         # muebles pegados a la pared del fondo (a escala de Patrick)
         self.add_cont("d_reloj", 265, 480, 300, "Reloj de pie", vacio="Marca las 23:48. Está parado desde hace días.")
-        self.add_cont("d_librero_grande", 560, 462, 280, "Librería central", clue="pista_despacho_carta", bloquea=False)
+        self.add_cont("d_librero_grande", 560, 462, 280, "Librería central", vacio="Tomos de cálculo. Ninguno parece abierto en meses.", bloquea=False)
         self.add_cont("d_librero_peq", 850, 455, 260, "Librería", vacio="Libros de historia universitaria.")
         self.add_prop("ob_d_sillon", 1050, 560, altura=190, bloquea=False)
         self.add_prop("ob_d_escritorio_completo", 1050, 630, altura=210, prof=70, col=0.9)
-        self.add_cont("globo", 1340, 600, 140, "Globo terráqueo", clue="pista_despacho_agenda")     # con su animación de abrir
-        self.add_cont("d_planta", 1570, 560, 165, "Maceta", vacio="Tierra húmeda. Nadie la tocó.")
+        # el globo terraqueo va encima de la mesa (junto a la lampara), con su animacion de abrir; se dibuja delante del escritorio
+        self.add_cont("globo", 1000, 494, 82, "Globo terráqueo", clue="pista_despacho_agenda", bloquea=False,
+                      y_orden=700, zona=(930, 638, 260, 60))
+        self.add_cont("caja_fuerte", 1610, 592, 118, "Caja fuerte", clue="pista_despacho_carta", puzzle="caja_fuerte")   # la carta ahora esta en la caja fuerte
+        self.add_cont("d_planta", 1440, 560, 165, "Maceta", vacio="Tierra húmeda. Nadie la tocó.")
         d = self.add_npc(WalkingNPC(
             e, "Dr. Derivada", e.derivada, 600, 900, 665,
             ["Vaya, el señor Jane. Qué... inesperado. Revisaba unos papeles del decano.",
@@ -2706,12 +3471,34 @@ class ResolutionScene(Scene):
         self.engine.dialogue.load_sequence(self._secuencia(), on_end=self._terminar)
 
     def _terminar(self):
+        # Ronda 9: la cinematica del Dr. Derivada se ve al final del juego (solo si ganas)
+        self.cine_i = 0
+        self.cine_t = 0
+        self.cine_imgs = [self.engine.assets.load_image(f"cine_derivada_{i}", (780, 646)) for i in range(1, 7)]
+        if any(self.cine_imgs):
+            self.fase = "cine"
+            return
+        self._cerrar_caso()
+
+    def _cine_avanzar(self):
+        self.cine_i += 1
+        self.cine_t = 0
+        if self.cine_i >= len(self.cine_imgs):
+            self._cerrar_caso()
+
+    def _cerrar_caso(self):
         self.fase = "final"
         self.engine.progreso["caso_resuelto"] = True
         self.engine.sfx("pista")
         self.engine.guardar()
 
     def handle_input(self, event):
+        if self.fase == "cine":
+            if (event.type == pygame.KEYDOWN and event.key in (pygame.K_RETURN, pygame.K_KP_ENTER, pygame.K_SPACE, pygame.K_RIGHT, pygame.K_ESCAPE)) \
+                    or event.type == pygame.MOUSEBUTTONDOWN:
+                if self.cine_t > 12:
+                    self._cine_avanzar()
+            return
         if self.fase == "final" and event.type == pygame.KEYDOWN and event.key in (pygame.K_RETURN, pygame.K_KP_ENTER, pygame.K_SPACE, pygame.K_ESCAPE):
             self.engine.change_scene("menu")
         elif self.fase == "final" and event.type == pygame.MOUSEBUTTONDOWN:
@@ -2719,9 +3506,27 @@ class ResolutionScene(Scene):
 
     def update(self):
         self.t += 1
+        if self.fase == "cine":
+            self.cine_t += 1
+            if self.cine_t > 420:          # ~7 s por vineta si no tocas nada
+                self._cine_avanzar()
+
+    def _render_cine(self, screen):
+        e = self.engine
+        screen.fill((0, 0, 0))
+        img = self.cine_imgs[min(self.cine_i, len(self.cine_imgs) - 1)]
+        if img:
+            img.set_alpha(min(255, self.cine_t * 14))      # aparece con fundido
+            screen.blit(img, ((ANCHO - img.get_width()) // 2, (ALTO - img.get_height()) // 2 - 10))
+        draw_text(screen, e.font_small, f"{self.cine_i + 1}/{len(self.cine_imgs)}", (150, 150, 160), (ANCHO - 30, ALTO - 30), right=True)
+        if (self.t // 30) % 2 == 0:
+            draw_text(screen, e.font_small, "[Clic / Enter] Continuar", (200, 200, 210), (ANCHO // 2, ALTO - 30), center=True)
 
     def render(self, screen):
         e = self.engine
+        if self.fase == "cine":
+            self._render_cine(screen)
+            return
         screen.fill((0, 0, 0))
         if self.bg:
             screen.blit(self.bg, (0, 0))
@@ -3123,6 +3928,7 @@ class GameEngine:
         self.inventory = InventorySystem()
         self.inventory.items = [p for p in self.progreso.get("pistas", []) if p in CLUES_POR_ID]
         self.dialogue = DialogueEngine(self)
+        self.overlay = None               # acertijo o minijuego modal abierto sobre la escena
         self.npc_dialogue = None          # compatibilidad con el prototipo (ya no se usa)
         self.npc_dialogue_until = 0
         self.visitadas = set()
@@ -3296,6 +4102,7 @@ class GameEngine:
             "izq": [f"gato_camina_{i}" for i in (1, 2, 3)],
             "der": [f"gato_camina_{i}" for i in (4, 5, 6)],
         }, "sprites", ref=("idle", 0), fijo=True)
+        self.baloncestista = SpriteSet(a, {"idle": ["bask_pie"], "habla": ["bask_pie"]}, "sprites", ref=("idle", 0), fijo=True)
         self.enfermera = SpriteSet(a, {
             "idle": _n("enfermera_n", "quieto", 1), "der": _n("enfermera_n", "der", 8),
             "habla": _n("enfermera_n", "habla", 6), "enojada": _n("enfermera_n", "enojada", 4),
@@ -3329,7 +4136,26 @@ class GameEngine:
             self._fullscreen = quiere
 
     def bloqueado(self):
-        return self.dialogue.is_active or self.notebook_open or self.fade_t > self.fade_len or self.salida_t > 0
+        return self.dialogue.is_active or self.notebook_open or self.fade_t > self.fade_len or self.salida_t > 0 or self.overlay is not None
+
+    def abrir_overlay(self, ov):
+        self.overlay = ov
+        self.touch_dir = [0.0, 0.0]
+        self.sfx("click")
+
+    def dar_falsa(self, fid):
+        """Pista falsa: se descarta, no cuenta para las pistas reales."""
+        d = FALSAS[fid]
+        lista = self.progreso.setdefault("falsas", [])
+        nueva = fid not in lista
+        if nueva:
+            lista.append(fid)
+            self.guardar()
+        self.toast("Pista falsa descartada", f"{d['nombre']}  ·  {len(lista)}/{len(FALSAS)}")
+        seq = [{"speaker": "Patrick Jane", "text": d["jane"], "avatar": "patrick_jane", "imagen": fid}]
+        quien, av, txt = d["aliado"]
+        seq.append({"speaker": quien, "text": txt, "avatar": av})
+        self.dialogue.load_sequence(seq)
 
     def take_spawn(self):
         s, self.spawn = self.spawn, None
@@ -3657,7 +4483,7 @@ class GameEngine:
     RUN_TOUCH = ((ANCHO - 255, ALTO - 120), 44, "▶▶")
 
     def _touch_activo(self):
-        return self.current_scene.permite_hud and not self.dialogue.is_active and not self.notebook_open
+        return self.current_scene.permite_hud and not self.dialogue.is_active and not self.notebook_open and self.overlay is None
 
     def _touch_en_control(self, pos):
         if math.hypot(pos[0] - self.JOY_C[0], pos[1] - self.JOY_C[1]) < self.JOY_R + 40:
@@ -3739,6 +4565,9 @@ class GameEngine:
     def procesar_evento(self, event):
         if self.fade_t > self.fade_len:
             return
+        if self.overlay is not None:
+            self.overlay.handle(event)
+            return
         if self.touch and self._touch_evento(event):
             return
         if self.notebook_open:
@@ -3764,6 +4593,12 @@ class GameEngine:
 
     def update(self):
         self.dialogue.update(self.velocidad_texto())
+        if self.overlay is not None:
+            self.overlay.update()
+            if self.overlay.terminado:
+                ov, self.overlay = self.overlay, None
+                if ov.al_cerrar:
+                    ov.al_cerrar(ov.ok)
         self.current_scene.update()
         for t in self.toasts:
             t["t"] += 1
@@ -3784,9 +4619,11 @@ class GameEngine:
             self.dibujar_hud(self.screen)
         elif self.current_scene_key == "resuelto":
             pass
-        if self.touch and self.current_scene.permite_hud and not self.dialogue.is_active and not self.notebook_open:
+        if self.touch and self.current_scene.permite_hud and not self.dialogue.is_active and not self.notebook_open and self.overlay is None:
             self.dibujar_touch(self.screen)
         self.dibujar_dialogo(self.screen)
+        if self.overlay is not None:
+            self.overlay.draw(self.screen)
         if self.notebook_open:
             self.dibujar_cuaderno(self.screen)
         self.dibujar_toasts(self.screen)
