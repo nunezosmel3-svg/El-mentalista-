@@ -98,3 +98,21 @@ RONDA 9b
 - Tablero de hilos rojos (sala de investigacion): ahora esta vacio; su pista se cambio por el "Registro de acceso al despacho" y esta escondida en las cajas de evidencias (id interno pista_investigacion_tablero, sin renombrar).
 - Pasillo de la universidad: los casilleros animados van pegados a la pared izquierda (x=482) con el banner encima.
 - Acusacion (clase AccusationOverlay, lista SOSPECHOSOS en main.py): la sala de interrogatorios esta abierta desde el principio; hay 6 sospechosos y cada pista descarta a alguno. Acusar a un inocente, o al culpable con menos de PISTAS_MINIMAS (8) pruebas, es perder (pantalla "Caso perdido": volver a investigar o menu). El culpable nunca se descarta.
+
+RONDA 9c
+--------
+main.py (solo se AÑADIO codigo nuevo; nada renombrado ni eliminado):
+  * Basket1v1Overlay (hereda de BasketOverlay, que queda intacto): baloncesto UNO CONTRA UNO a 5 puntos.
+    Flechas/A-D mover, E/Espacio tirar o robar/tapar, F/Mayus finta; botones en pantalla para movil.
+    UniversityCourtScene ahora abre Basket1v1Overlay (dialogos actualizados).
+  * AccusationOverlayFicha (hereda de AccusationOverlay) + SOSPECHOSOS_FICHA: acusacion con ficha, sospechoso sentado,
+    sellos DESCARTADO/SOSPECHOSO/CULPABLE, radio de Lisbon (pista) y pantalla de derrota "CASO CERRADO".
+  * PersecucionOverlay: persecucion final por el campus de noche tras acusar bien (no se puede perder).
+  * ExplorableScene._mover_jugador: Patrick corre mas rapido (vel 4.8*2.5 al correr; anim 0.40).
+  * InvestigationScene.build_objetos: pistas nuevas y mejor escondidas (Caja de empalmes, Cartel de advertencia + señuelos).
+Imagenes nuevas:
+  * assets/02_aliados/personajes_nuevos/: sent_<id>_1..8 (rivas, derivada, clara, ortega, nathalia), derivada_corre_1..10, pat_corre_1..10
+  * assets/06_final/: ficha_sospechoso, sello_descartado/culpable/sospechoso, icono_radio, caso_cerrado_derrota
+  * fondos/esena_campus_noche.jpeg ; fondos/esena_universidad_pasillo.jpeg (nuevo, con los casilleros azules en su sitio original;
+    copia del anterior en elementos/respaldo_reemplazados/esena_universidad_pasillo_ronda9b.jpeg)
+  * Sotano: caja electrica y puerta sin fondo blanco (esc_caja_electrica_*, esc_s_puerta_anim_*).

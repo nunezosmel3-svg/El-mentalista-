@@ -125,14 +125,14 @@ CLUES = [
     # Ronda 9b: la pista del tablero de hilos rojos se cambio por otra distinta y ahora esta escondida en las cajas de evidencias.
     # (texto anterior: "Tablero con la red de conexiones": hilos rojos hacia el decano, Red John y una foto tachada del Dr. Derivada)
     dict(id="pista_investigacion_tablero", nombre="Registro de acceso al despacho", escena="sala_investigacion",
-         pos=(1290, 650), icono="pista_documentos_b", inv=None, importante=True, ally="lisbon",
-         jane="Una hoja de registro: la noche del crimen alguien entró al despacho del decano con una tarjeta de profesor. La firma es ilegible, pero empieza por una D.",
+         pos=(1325, 590), icono="pista_documentos_b", inv=None, importante=True, ally="lisbon",
+         jane="Pegada tras el cartel de advertencia, una hoja de registro: la noche del crimen alguien entró al despacho del decano con una tarjeta de profesor. La firma es ilegible, pero empieza por una D.",
          reaccion="¿Una D? Jane, hay muchos profesores con esa inicial. Necesito algo más sólido antes de acusar a nadie.",
          dato_lisbon="El registro marca una entrada a las 23:41, siete minutos antes de la hora de la muerte.",
          dato_cho="La tinta del registro coincide con los bolígrafos del departamento de matemáticas."),
     dict(id="evidencia_adn", nombre="Informe de ADN", escena="sala_investigacion",
-         pos=(1180, 650), icono="pista_documentos_a", inv="evidencia_adn", importante=True, ally="cho",
-         jane="El informe de ADN de la taza ya está en la mesa. El resultado... es muy interesante.",
+         pos=(480, 590), icono="pista_documentos_a", inv="evidencia_adn", importante=True, ally="cho",
+         jane="Un informe de ADN doblado dentro de la caja de empalmes de la pared. El resultado... es muy interesante.",
          reaccion="El ADN de la taza coincide con un empleado de la universidad. Te mando el nombre.",
          dato_lisbon="Con este ADN ya podemos pedir una orden de interrogatorio formal.",
          dato_cho="Perfil genético completo: el mismo en la taza y en el sobre del despacho."),
@@ -1804,6 +1804,492 @@ class BasketOverlay(Overlay):
                       (200, 210, 230), (r.centerx, r.y + 140), center=True)
 
 
+class Basket1v1Overlay(BasketOverlay):
+    """Ronda 9c: uno contra uno a 5 puntos (sustituye a los tiros libres; BasketOverlay queda intacto).
+    Flechas / A-D: moverse. [E]/Espacio: tirar (ataque) o robar / tapar (defensa). [F]/Mayus: finta (regate rapido que aturde al defensor cercano).
+    Tambien hay botones en pantalla para el movil."""
+
+    META = 5
+    SUELO = 600
+    X_MIN, X_MAX = 130, 940
+
+    def __init__(self, engine, al_cerrar):
+        super().__init__(engine, al_cerrar)
+        self.suelo = self.SUELO
+        self.fase = "intro"
+        self.texto = "¡Uno contra uno a 5 puntos! Mueve con las flechas (A/D), tira con E o TIRAR."
+        self.keys = set()
+        self.touch_dir = 0
+        self.x = {"p": 300.0, "r": 520.0}
+        self.poss = "p"
+        self.stun = {"p": 0, "r": 0}
+        self.cd_finta = {"p": 0, "r": 0}
+        self.cd_acc = 0
+        self.dash = {"p": 0, "r": 0}
+        self.dash_dir = {"p": 1, "r": 1}
+        self.reloj = 0
+        self.obj_dist = 380
+        self.bloqueo = False
+        self.bloq_en = -1
+        self.mueve = {"p": False, "r": False}
+        self.rect_izq = pygame.Rect(30, 632, 96, 70)
+        self.rect_der = pygame.Rect(136, 632, 96, 70)
+        self.rect_finta = pygame.Rect(880, 632, 150, 70)
+        self.rect_acc = pygame.Rect(1050, 632, 200, 70)
+
+    # ---------- control ----------
+    def _dir_p(self):
+        d = 0
+        if self.keys & {pygame.K_LEFT, pygame.K_a}:
+            d -= 1
+        if self.keys & {pygame.K_RIGHT, pygame.K_d}:
+            d += 1
+        return d if d else self.touch_dir
+
+    def handle(self, event):
+        if event.type == pygame.KEYDOWN:
+            self.keys.add(event.key)
+            if event.key == pygame.K_ESCAPE:
+                self.cerrar(False)
+            elif event.key in (pygame.K_e, pygame.K_SPACE, pygame.K_RETURN):
+                self._accion()
+            elif event.key in (pygame.K_f, pygame.K_LSHIFT, pygame.K_RSHIFT):
+                self._finta("p")
+        elif event.type == pygame.KEYUP:
+            self.keys.discard(event.key)
+        elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            p = event.pos
+            if self.rect_cerrar.collidepoint(p):
+                self.cerrar(False)
+            elif self.fase == "juego" and self.rect_izq.collidepoint(p):
+                self.touch_dir = -1
+            elif self.fase == "juego" and self.rect_der.collidepoint(p):
+                self.touch_dir = 1
+            elif self.fase == "juego" and self.rect_finta.collidepoint(p):
+                self._finta("p")
+            elif self.rect_acc.collidepoint(p) or self.fase in ("intro", "fin"):
+                self._accion()
+        elif event.type == pygame.MOUSEBUTTONUP and event.button == 1:
+            self.touch_dir = 0
+
+    def _accion(self):
+        if self.fase == "intro":
+            self.poss = "p"
+            self._reiniciar_posesion("p", "¡Tienes el balón! Tira cuando estés bien situado.")
+        elif self.fase == "fin":
+            if self.t_fase > 20:
+                self.cerrar(self.ok)
+        elif self.fase == "juego":
+            if self.poss == "p":
+                self._tirar("p")
+            elif self.cd_acc <= 0:
+                self._robar()
+        elif self.fase == "tiro" and self.poss == "r":
+            self._tapar()
+
+    # ---------- reglas ----------
+    def _reiniciar_posesion(self, quien, texto=""):
+        self.poss = quien
+        self.x = {"p": 300.0, "r": 300.0}
+        self.x["r" if quien == "p" else "p"] = 520.0
+        self.stun = {"p": 0, "r": 0}
+        self.dash = {"p": 0, "r": 0}
+        self.cd_acc = 20
+        self.reloj = 60 * 11
+        self.obj_dist = self.rnd.randint(300, 480)
+        self.bola = None
+        self.bloqueo = False
+        if texto:
+            self.texto = texto
+        elif quien == "p":
+            self.texto = "Tu balón. Busca el hueco y tira."
+        else:
+            self.texto = "Balón del rival: defiende y roba (TAPAR/ROBAR cerca de él)."
+        self._cambiar("juego")
+
+    def _prob_tiro(self, quien):
+        hx = self.HOOP[0]
+        otro = "r" if quien == "p" else "p"
+        dist = max(0.0, hx - self.x[quien])
+        p = 0.96 - 0.0011 * dist
+        dd = abs(self.x[otro] - self.x[quien])
+        if self.stun[otro] <= 0 and self.x[otro] >= self.x[quien] - 30:
+            if dd < 60:
+                p -= 0.40
+            elif dd < 110:
+                p -= 0.22
+        if quien == "r":
+            p *= 0.95
+        return max(0.08, min(0.92, p))
+
+    def _tirar(self, quien):
+        if self.stun[quien] > 0:
+            return
+        self.tiro_ok = self.rnd.random() < self._prob_tiro(quien)
+        self.seq_t = 0
+        self.soltado = False
+        self.bloqueo = False
+        self.seq = self.seqs[quien]
+        otro = "r" if quien == "p" else "p"
+        dd = abs(self.x[otro] - self.x[quien])
+        self.bloq_en = 20 if (quien == "p" and dd < 110 and self.rnd.random() < 0.28) else -1   # el rival intenta taponar
+        self.texto = "¡Tira!" if quien == "p" else "El rival tira..."
+        self._cambiar("tiro")
+
+    def _tapar(self):
+        """Patrick defiende y pulsa durante el tiro del rival: tapon si esta cerca y a tiempo."""
+        if self.soltado or self.bloqueo or self.cd_acc > 0:
+            return
+        self.cd_acc = 40
+        if abs(self.x["p"] - self.x["r"]) < 125 and self.rnd.random() < 0.62:
+            self._tapon()
+
+    def _tapon(self):
+        self.bloqueo = True
+        self.texto = "¡TAPÓN!"
+        self.engine.sfx("pista")
+        self.bola = None
+        self._cambiar("resultado")
+
+    def _robar(self):
+        self.cd_acc = 55
+        if abs(self.x["p"] - self.x["r"]) < 100 and self.stun["p"] <= 0 and self.rnd.random() < 0.5:
+            self.engine.sfx("pista")
+            self._reiniciar_posesion("p", "¡Robo! Ahora atacas tú.")
+        else:
+            self.texto = "Robo fallido... acércate más y vuelve a intentarlo."
+
+    def _finta(self, quien):
+        if self.fase != "juego" or self.poss != quien or self.cd_finta[quien] > 0 or self.stun[quien] > 0:
+            return
+        otro = "r" if quien == "p" else "p"
+        self.cd_finta[quien] = 100
+        self.dash[quien] = 10
+        d = self._dir_p() if quien == "p" else 1
+        self.dash_dir[quien] = d if d else 1
+        if abs(self.x[otro] - self.x[quien]) < 110:
+            self.stun[otro] = 45
+            self.engine.sfx("click")
+            if quien == "p":
+                self.texto = "¡Finta! El rival queda descolocado."
+
+    def _siguiente_posesion(self):
+        """Tras el resultado: canasta -> balon al otro; fallo o tapon -> rebote para el defensor."""
+        att = self.poss
+        otro = "r" if att == "p" else "p"
+        if self.puntos["p"] >= self.META or self.puntos["r"] >= self.META:
+            self.ok = self.puntos["p"] >= self.META
+            self._cambiar("fin")
+            return
+        self._reiniciar_posesion(otro)
+
+    # ---------- bucle ----------
+    def update(self):
+        self.t += 1
+        self.t_fase += 1
+        for d in (self.cd_finta, self.stun):
+            for k in d:
+                if d[k] > 0:
+                    d[k] -= 1
+        if self.cd_acc > 0:
+            self.cd_acc -= 1
+        if self.fase == "juego":
+            self._upd_juego()
+        elif self.fase == "tiro":
+            self._upd_tiro()
+        elif self.fase == "resultado" and self.t_fase > 60:
+            self._siguiente_posesion()
+
+    def _mover(self, q, d, vel):
+        self.mueve[q] = bool(d) and self.stun[q] <= 0
+        if self.dash[q] > 0:
+            self.dash[q] -= 1
+            self.x[q] += self.dash_dir[q] * 7.5
+        elif d and self.stun[q] <= 0:
+            self.x[q] += d * vel
+        self.x[q] = max(self.X_MIN, min(self.X_MAX, self.x[q]))
+
+    def _upd_juego(self):
+        att = self.poss
+        de = "r" if att == "p" else "p"
+        self._mover("p", self._dir_p(), 4.4)
+        # IA del rival
+        if att == "p":                       # el rival defiende
+            meta = max(self.X_MIN, min(self.X_MAX, self.x["p"] + 130))
+            d = 0 if abs(self.x["r"] - meta) < 8 else (1 if meta > self.x["r"] else -1)
+            self._mover("r", d, 2.9)
+            if abs(self.x["r"] - self.x["p"]) < 70 and self.stun["r"] <= 0 and self.dash["p"] <= 0 and self.rnd.random() < 0.004:
+                self.engine.sfx("click")
+                self._reiniciar_posesion("r", "¡El rival te roba el balón! Defiende.")
+                return
+            self.reloj -= 1
+            if self.reloj <= 0:
+                self._reiniciar_posesion("r", "¡Se acabó la posesión! Balón para el rival.")
+        else:                                # el rival ataca
+            meta = self.HOOP[0] - self.obj_dist
+            d = 0 if abs(self.x["r"] - meta) < 10 else (1 if meta > self.x["r"] else -1)
+            self._mover("r", d, 3.0)
+            if abs(self.x["p"] - self.x["r"]) < 75 and self.cd_finta["r"] <= 0 and self.rnd.random() < 0.02:
+                self._finta("r")
+            self.reloj -= 1
+            if (d == 0 and self.t_fase > 40 and self.rnd.random() < 0.05) or self.reloj < 120:
+                self._tirar("r")
+
+    def _upd_tiro(self):
+        att = self.poss
+        de = "r" if att == "p" else "p"
+        self.seq_t += 1
+        if att == "p" and self.bloq_en >= 0 and self.seq_t == self.bloq_en and not self.soltado:
+            if abs(self.x["p"] - self.x["r"]) < 125:
+                self._tapon()
+                return
+        paso = self.seq_t // 4
+        if not self.soltado and self.seq[min(paso, len(self.seq) - 1)] >= self.rel[att]:
+            self.soltado = True
+            self.bola = {"u": 0.0, "ok": self.tiro_ok, "t": 0}
+        if self.bola is not None:
+            self.bola["u"] = min(1.0, self.bola["u"] + 0.03)
+            if self.bola["u"] >= 1.0:
+                self.bola["t"] += 1
+            if self.bola["t"] > 40:
+                if self.tiro_ok:
+                    self.puntos[att] += 1
+                    self.texto = "¡Canasta de Patrick!" if att == "p" else "Canasta del rival."
+                else:
+                    self.texto = "Falló... rebote para el defensor."
+                self.engine.sfx("pista" if self.tiro_ok and att == "p" else "click")
+                self.bola = None
+                self._cambiar("resultado")
+
+    # ---------- dibujo ----------
+    def _pos_bola(self):
+        b = self.bola
+        hx, hy = self.HOOP
+        att = self.poss
+        x0, y0 = self.x[att] + 45, self.suelo - (300 if att == "p" else 370)
+        u = b["u"]
+        if u < 1.0:
+            return (x0 + (hx - x0) * u, y0 + (hy - y0) * u - 4 * 170 * u * (1 - u))
+        k = b["t"]
+        if b["ok"]:
+            return (hx, hy + min(k, 30) * 3.2)
+        return (hx + k * 3.0, hy - 40 * math.sin(min(k, 20) / 20 * math.pi) + max(0, k - 10) * 5.5)
+
+    def _blit_j(self, screen, q, img, margen, flip):
+        if not img:
+            return
+        if flip:
+            img = pygame.transform.flip(img, True, False)
+        screen.blit(img, img.get_rect(midbottom=(int(self.x[q]), self.suelo + margen)))
+
+    def draw(self, screen):
+        e = self.engine
+        if self.fondo:
+            screen.blit(self.fondo, (0, 0))
+        sombra = pygame.Surface((ANCHO, ALTO), pygame.SRCALPHA)
+        sombra.fill((0, 0, 0, 90))
+        screen.blit(sombra, (0, 0))
+        hx, hy = self.HOOP
+        pygame.draw.rect(screen, (235, 235, 240), (hx + 12, hy - 130, 14, 160), border_radius=3)
+        pygame.draw.rect(screen, (245, 245, 250), (hx + 4, hy - 120, 22, 110), border_radius=3)
+        pygame.draw.rect(screen, (200, 60, 50), (hx + 8, hy - 70, 14, 38), 2)
+        for k in range(-3, 4):
+            pygame.draw.line(screen, (235, 235, 235), (hx - 34 + k * 10, hy + 2), (hx - 26 + k * 6, hy + 40), 2)
+        pygame.draw.ellipse(screen, (240, 110, 30), (hx - 36, hy - 8, 72, 16), 4)
+        att = self.poss
+        de = "r" if att == "p" else "p"
+        jug = []
+        for q in ("p", "r"):
+            drs = self.dr_p if q == "p" else self.dr_r
+            fr = self.fr_p if q == "p" else self.fr_r
+            otro = "r" if q == "p" else "p"
+            mira_izq = self.x[otro] < self.x[q] if q == de else False
+            if self.fase == "intro":
+                img, m = drs[(self.t // 5) % len(drs)] if drs else (None, 0)
+            elif self.fase == "tiro" and q == att and fr:
+                i = self.seq[min(self.seq_t // 4, len(self.seq) - 1)]
+                img, m = fr[min(i, len(fr) - 1)]
+                if self.bloqueo:
+                    img, m = fr[0]
+            elif drs:
+                vel = 4 if self.mueve[q] else 9
+                img, m = drs[(self.t // vel) % len(drs)]
+            else:
+                img, m = None, 0
+            if self.stun[q] > 0 and (self.t // 3) % 2 == 0:
+                img = None
+            jug.append((q, img, m, mira_izq))
+        for q, img, m, fl in jug:
+            pygame.draw.ellipse(screen, (0, 0, 0), pygame.Rect(int(self.x[q]) - 60, self.suelo - 10, 120, 20))
+            self._blit_j(screen, q, img, m, fl)
+        if self.bola is not None:
+            bx, by = self._pos_bola()
+            pygame.draw.circle(screen, (225, 105, 35), (int(bx), int(by)), 17)
+            pygame.draw.circle(screen, (60, 30, 15), (int(bx), int(by)), 17, 2)
+            pygame.draw.line(screen, (60, 30, 15), (int(bx) - 17, int(by)), (int(bx) + 17, int(by)), 2)
+        # marcador
+        draw_panel(screen, pygame.Rect(30, 16, 520, 84), (20, 20, 30), (220, 190, 130), 235, 10, 3)
+        draw_text(screen, e.font_big, f"Patrick {self.puntos['p']}  -  {self.puntos['r']} Rival", (255, 255, 255), (50, 24))
+        draw_text(screen, e.font_small, f"Uno contra uno · gana el primero en llegar a {self.META}", (200, 210, 230), (50, 66))
+        _boton(screen, e, self.rect_cerrar, "Salir", True, (110, 60, 60))
+        if self.fase in ("juego", "tiro", "resultado"):
+            tag = "ATACAS" if att == "p" else "DEFIENDES"
+            draw_text(screen, e.font_med, tag, (140, 240, 160) if att == "p" else (255, 190, 140), (570, 40))
+            if att == "p" and self.fase == "juego":
+                seg = max(0, self.reloj // 60)
+                draw_text(screen, e.font_small, f"Reloj: {seg}s", (255, 255, 255) if seg > 4 else (255, 120, 100), (570, 70))
+        # botones en pantalla (movil)
+        if self.fase in ("juego", "tiro"):
+            _boton(screen, e, self.rect_izq, "<", True, (50, 70, 110))
+            _boton(screen, e, self.rect_der, ">", True, (50, 70, 110))
+            lf = "FINTA" if self.cd_finta["p"] <= 0 else "..."
+            _boton(screen, e, self.rect_finta, lf, att == "p" and self.cd_finta["p"] <= 0, (90, 70, 130))
+            _boton(screen, e, self.rect_acc, "TIRAR" if att == "p" else "ROBAR / TAPAR", True, (150, 80, 40))
+        draw_panel(screen, pygame.Rect(240, 108, 800, 44), (20, 20, 30), (220, 190, 130), 235, 10, 2)
+        txt = self.texto + ("  [Clic para empezar]" if self.fase == "intro" else "")
+        draw_text(screen, e.font_med, txt, (255, 255, 255), (ANCHO // 2, 117), center=True)
+        if self.fase == "fin":
+            r = pygame.Rect(340, 250, 600, 200)
+            draw_panel(screen, r, (20, 24, 34), (220, 190, 130), 245, 14, 3)
+            gana = self.ok
+            draw_text(screen, e.font_big, "¡Le ganaste al rival!" if gana else "El rival gana esta vez", (140, 240, 160) if gana else (255, 170, 150),
+                      (r.centerx, r.y + 30), center=True)
+            draw_text(screen, e.font_med, f"Marcador final: {self.puntos['p']} - {self.puntos['r']}", (255, 255, 255), (r.centerx, r.y + 90), center=True)
+            draw_text(screen, e.font_small, "Clic para continuar" if gana else "Clic para salir (puedes pedir la revancha)",
+                      (200, 210, 230), (r.centerx, r.y + 140), center=True)
+
+
+class PersecucionOverlay(Overlay):
+    """Ronda 9c: tras acusar bien, Derivada huye por el campus de noche y Patrick lo persigue. No se puede perder:
+    Derivada se cansa; si corres (mantener ▶ / D / clic) lo alcanzas antes. Al atraparlo se pasa a la resolucion."""
+
+    ESC_P = 1.35        # escala de pat_corre_* (hoja mas pequena)
+    ESC_D = 0.90        # escala de derivada_corre_*
+    SUELO = 650
+
+    def __init__(self, engine, al_cerrar):
+        super().__init__(engine, al_cerrar)
+        a = engine.assets
+        bg = a.load_sprite_fijo("esena_campus_noche", "fondos") or a.load_image("esena_campus_noche", None)
+        self.bg = None
+        if bg:
+            f = ALTO / bg.get_height()
+            self.bg = pygame.transform.smoothscale(bg, (max(1, int(bg.get_width() * f)), ALTO))
+            self.bg_esp = pygame.transform.flip(self.bg, True, False)       # mosaico en espejo: sin costuras
+        self.fr_p = self._cargar("pat_corre", self.ESC_P)
+        self.fr_d = self._cargar("derivada_corre", self.ESC_D)
+        self.cam = 0.0
+        self.gap = 520.0
+        self.fase = "intro"            # intro, corre, captura
+        self.t_fase = 0
+        self.vp = 5.5
+        self.keys = set()
+        self.mouse_down = False
+        self.tiempo = 0
+        self.rect_cerrar = pygame.Rect(ANCHO - 170, 16, 140, 40)
+
+    def _cargar(self, pref, esc):
+        res = []
+        for i in range(1, 11):
+            im = self.engine.assets.load_sprite_fijo(f"{pref}_{i}", "sprites")
+            if im:
+                res.append(pygame.transform.smoothscale(im, (max(1, int(im.get_width() * esc)), max(1, int(im.get_height() * esc)))))
+        return res
+
+    def _cambiar(self, f):
+        self.fase, self.t_fase = f, 0
+
+    def _corriendo(self):
+        return bool(self.keys & {pygame.K_RIGHT, pygame.K_d, pygame.K_e, pygame.K_SPACE}) or self.mouse_down
+
+    def handle(self, event):
+        if event.type == pygame.KEYDOWN:
+            self.keys.add(event.key)
+            if self.fase == "intro" and event.key in (pygame.K_e, pygame.K_SPACE, pygame.K_RETURN, pygame.K_RIGHT, pygame.K_d):
+                self._cambiar("corre")
+        elif event.type == pygame.KEYUP:
+            self.keys.discard(event.key)
+        elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            if self.rect_cerrar.collidepoint(event.pos):
+                self.cerrar(True)
+                return
+            self.mouse_down = True
+            if self.fase == "intro":
+                self._cambiar("corre")
+        elif event.type == pygame.MOUSEBUTTONUP and event.button == 1:
+            self.mouse_down = False
+
+    def update(self):
+        self.t += 1
+        self.t_fase += 1
+        if self.fase == "corre":
+            self.tiempo += 1
+            vd = max(4.6, 7.2 - 0.0016 * self.tiempo)               # Derivada se va cansando
+            run = self._corriendo()
+            self.vp = 8.2 if run else 5.6
+            if self.tiempo > 60 * 22:                                # nunca se pierde: tropieza
+                vd = 3.0
+            self.gap += vd - self.vp
+            self.cam += self.vp
+            if self.gap <= 70:
+                self.engine.sfx("pista")
+                self._cambiar("captura")
+        elif self.fase == "captura":
+            self.cam += 0.0
+            if self.t_fase > 170:
+                self.cerrar(True)
+
+    def draw(self, screen):
+        e = self.engine
+        screen.fill((8, 10, 20))
+        if self.bg:
+            w = self.bg.get_width()
+            off = int(self.cam * 0.9) % (2 * w)
+            for k in (-1, 0, 1, 2):
+                x = k * w - off
+                img = self.bg if (k % 2 == 0) else self.bg_esp
+                if x < ANCHO and x + w > 0:
+                    screen.blit(img, (x, 0))
+        px = 380
+        dx = px + int(self.gap)
+        run = self._corriendo() and self.fase == "corre"
+        ritmo = 3 if run else (4 if self.fase == "corre" else 8)
+        if self.fase == "captura":
+            ritmo = 99999
+        if self.fr_p:
+            im = self.fr_p[(self.t // ritmo) % len(self.fr_p)] if self.fase != "captura" else self.fr_p[0]
+            pygame.draw.ellipse(screen, (0, 0, 0), pygame.Rect(px - 70, self.SUELO - 10, 140, 20))
+            screen.blit(im, im.get_rect(midbottom=(px, self.SUELO + 8)))
+        if self.fr_d:
+            im = self.fr_d[(self.t // 4) % len(self.fr_d)] if self.fase != "captura" else self.fr_d[0]
+            pygame.draw.ellipse(screen, (0, 0, 0), pygame.Rect(dx - 70, self.SUELO - 10, 140, 20))
+            screen.blit(im, im.get_rect(midbottom=(dx, self.SUELO + 4)))
+        if 0 < dx - 0 and dx > ANCHO - 40 and self.fase == "corre":
+            draw_text(screen, e.font_med, "Derivada >>", (255, 200, 140), (ANCHO - 30, 330), right=True)
+        # barra de distancia
+        if self.fase in ("intro", "corre"):
+            barra = pygame.Rect(390, 24, 500, 18)
+            pygame.draw.rect(screen, (30, 30, 40), barra, border_radius=8)
+            u = max(0.0, min(1.0, 1.0 - (self.gap - 70) / 450.0))
+            pygame.draw.rect(screen, (230, 170, 70), (barra.x, barra.y, int(barra.w * u), barra.h), border_radius=8)
+            pygame.draw.rect(screen, (230, 200, 130), barra, 2, border_radius=8)
+            draw_text(screen, e.font_tiny, "Alcanza a Derivada", (255, 255, 255), (barra.centerx, barra.bottom + 4), center=True)
+        # mensajes
+        if self.fase == "intro":
+            r = pygame.Rect(300, 180, 680, 150)
+            draw_panel(screen, r, (20, 24, 34), (220, 190, 130), 240, 14, 3)
+            draw_text(screen, e.font_big, "¡Derivada huye!", (255, 190, 140), (r.centerx, r.y + 22), center=True)
+            draw_text(screen, e.font_med, "Mantén la flecha derecha / D / [E] o pulsa la pantalla para correr", (255, 255, 255), (r.centerx, r.y + 78), center=True)
+            draw_text(screen, e.font_small, "Se cansa con el tiempo: no puede escapar.", (200, 210, 230), (r.centerx, r.y + 112), center=True)
+        elif self.fase == "captura":
+            r = pygame.Rect(260, 200, 760, 190)
+            draw_panel(screen, r, (20, 24, 34), (220, 190, 130), 245, 14, 3)
+            draw_text(screen, e.font_big, "¡Alto, doctor Derivada!", (255, 255, 255), (r.centerx, r.y + 24), center=True)
+            draw_text(screen, e.font_med, "Patrick lo alcanza. Se acabó la carrera.", (255, 230, 160), (r.centerx, r.y + 84), center=True)
+            draw_text(screen, e.font_small, "Lisbon llega con las esposas...", (200, 210, 230), (r.centerx, r.y + 130), center=True)
+        _boton(screen, e, self.rect_cerrar, "Saltar", True, (110, 60, 60))
+
+
 # ---------------------------------------------------------------------------
 #  ACUSACION: sospechosos que se descartan con las pistas (Ronda 9b)
 # ---------------------------------------------------------------------------
@@ -1965,6 +2451,258 @@ class AccusationOverlay(Overlay):
                 draw_text(screen, e.font_tiny, "Pulsa para acusar", (170, 190, 220), (r.x + 172, r.y + 130), shadow=False)
         vivos = sum(1 for _s, m in estado_sospechosos(e) if not m)
         draw_text(screen, e.font_small, f"Sospechosos restantes: {vivos}/{len(SOSPECHOSOS)}", (220, 220, 230), (70, ALTO - 50))
+        if self.fase == "confirmar":
+            sombra2 = pygame.Surface((ANCHO, ALTO), pygame.SRCALPHA)
+            sombra2.fill((0, 0, 0, 150))
+            screen.blit(sombra2, (0, 0))
+            r = pygame.Rect(320, 220, 640, 270)
+            draw_panel(screen, r, (20, 24, 34), (220, 190, 130), 250, 14, 3)
+            draw_text(screen, e.font_big, f"¿Acusar a {self.sel['nombre']}?", (255, 255, 255), (r.centerx, r.y + 24), center=True)
+            draw_text(screen, e.font_med, f"Pruebas: {n}/{PISTAS_MINIMAS}", (140, 240, 160) if listos else (255, 170, 140), (r.centerx, r.y + 90), center=True)
+            if not listos:
+                draw_text(screen, e.font_small, "Con tan pocas pruebas la acusación no se sostendrá.", (255, 170, 140), (r.centerx, r.y + 130), center=True)
+            _boton(screen, e, self.rect_si, "Acusar", True, (130, 60, 60))
+            _boton(screen, e, self.rect_no, "Volver", True, (60, 90, 130))
+
+
+# Ronda 9c: datos de la ficha de cada sospechoso (edad, perfil, sprite sentado)
+SOSPECHOSOS_FICHA = {
+    "derivada": dict(edad="52", sent="derivada", perfil="Profesor de cálculo y mano derecha académica del decano. Impecable en público, obsesivo con las matemáticas. Nadie sabe dónde estaba a las 23:30."),
+    "ortega": dict(edad="41", sent="ortega", perfil="Profesor de historia. Siempre llega tarde y se queja de los recortes del decano. Su despacho está pegado al del decano."),
+    "clara": dict(edad="34", sent="clara", perfil="Enfermera de pediatría. Hace turnos dobles y conoce cada rincón del hospital. Esa noche estaba de guardia."),
+    "medico": dict(edad="47", sent=None, perfil="Médico de guardia. Firmó el parte del decano sin pedir autopsia. Asegura que siguió el protocolo."),
+    "nathalia": dict(edad="26", sent="nathalia", perfil="Ayudante del decano. Lleva su agenda y tiene copia de las llaves del despacho. La vieron salir con prisa."),
+    "rivas": dict(edad="28", sent="rivas", perfil="Capitán del equipo de baloncesto. Entrena de noche en la cancha. Le debe una beca al decano."),
+}
+
+
+class AccusationOverlayFicha(AccusationOverlay):
+    """Acusacion con fichas, sospechosos sentados y sellos (Ronda 9c). Misma logica que AccusationOverlay."""
+
+    def __init__(self, engine, al_cerrar):
+        super().__init__(engine, al_cerrar)
+        self.sel_i = 0
+        estado = estado_sospechosos(engine)
+        for i, (sp, mot) in enumerate(estado):           # empieza en el primer sospechoso aun vigente
+            if not mot:
+                self.sel_i = i
+                break
+        self.thumbs = [pygame.Rect(905 + (i % 2) * 170, 112 + (i // 2) * 190, 160, 178) for i in range(len(SOSPECHOSOS))]
+        self.rect_acusar = pygame.Rect(540, 668, 260, 44)
+        self.rect_radio = pygame.Rect(ANCHO - 232, 6, 44, 78)
+        self.rect_cerrar = pygame.Rect(ANCHO - 170, 24, 130, 40)
+        self.rect_derrota_si = pygame.Rect(369, 636, 252, 50)
+        self.rect_derrota_no = pygame.Rect(657, 636, 256, 50)
+        self.aviso = ""
+        self.aviso_t = 0
+        self._cache = {}
+        self.t_ganar = 0
+
+    # --- imagenes escaladas con cache ---
+    def _img(self, nombre, alto=None, ancho=None, rot=0):
+        k = (nombre, alto, ancho, rot)
+        im = self._cache.get(k)
+        if im is None:
+            base = self.engine.assets.load_sprite_fijo(nombre, "sprites")
+            if not base:
+                self._cache[k] = False
+                return None
+            if alto:
+                ancho = max(1, int(base.get_width() * alto / base.get_height()))
+            elif ancho:
+                alto = max(1, int(base.get_height() * ancho / base.get_width()))
+            im = pygame.transform.smoothscale(base, (ancho, alto)) if (ancho, alto) != base.get_size() else base
+            if rot:
+                im = pygame.transform.rotate(im, rot)
+            self._cache[k] = im
+        return im or None
+
+    def handle(self, event):
+        e = self.engine
+        if event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
+            if self.fase == "confirmar":
+                self.fase = "elegir"
+            elif self.fase == "elegir":
+                self.cerrar(False)
+            return
+        if event.type != pygame.MOUSEBUTTONDOWN or event.button != 1:
+            return
+        pos = event.pos
+        estado = estado_sospechosos(e)
+        if self.fase == "elegir":
+            if self.rect_cerrar.collidepoint(pos):
+                self.cerrar(False)
+            elif self.rect_radio.collidepoint(pos):
+                self._radio()
+            elif self.rect_acusar.collidepoint(pos):
+                if not estado[self.sel_i][1]:
+                    self.sel = estado[self.sel_i][0]
+                    self.fase = "confirmar"
+                    e.sfx("click")
+            else:
+                for i, r in enumerate(self.thumbs):
+                    if r.collidepoint(pos):
+                        self.sel_i = i
+                        e.sfx("click")
+                        break
+        elif self.fase == "confirmar":
+            if self.rect_si.collidepoint(pos):
+                self._acusar()
+            elif self.rect_no.collidepoint(pos):
+                self.fase = "elegir"
+        elif self.fase == "derrota":
+            if self.rect_derrota_si.collidepoint(pos):
+                self.cerrar(False)
+            elif self.rect_derrota_no.collidepoint(pos):
+                self.cerrar(False)
+                e.change_scene("menu")
+
+    def _acusar(self):
+        n = self.engine.inventory.count()
+        if self.sel["culpable"] and n >= PISTAS_MINIMAS:
+            self.fase = "ganar"          # sello CULPABLE y despues persecucion
+            self.t_ganar = 0
+            self.engine.sfx("pista")
+            return
+        super()._acusar()
+
+    def _radio(self):
+        e = self.engine
+        vivos = sum(1 for _s, m in estado_sospechosos(e) if not m)
+        n = e.inventory.count()
+        falt, lugares = e._faltantes()
+        if n < PISTAS_MINIMAS:
+            txt = f"Faltan {PISTAS_MINIMAS - n} pruebas para poder condenar a alguien. Revisa: {', '.join(lugares[:2])}."
+        elif vivos > 1:
+            txt = f"Aún hay {vivos} sospechosos. Cada pista descarta a alguien: revisa {', '.join(lugares[:2])}."
+        else:
+            txt = "Solo queda un sospechoso y tenemos pruebas de sobra. Acúsalo, detective."
+        self.aviso = "Lisbon (radio): " + txt
+        self.aviso_t = 420
+        e.sfx("click")
+
+    def update(self):
+        super().update()
+        if self.aviso_t > 0:
+            self.aviso_t -= 1
+        if self.fase == "ganar":
+            self.t_ganar += 1
+            if self.t_ganar > 110:
+                self.cerrar(True)
+
+    def _sentado(self, sp, pose):
+        d = SOSPECHOSOS_FICHA.get(sp["id"], {})
+        if d.get("sent"):
+            return self._img(f"sent_{d['sent']}_{pose + 1}", alto=440)
+        return None
+
+    def _dibujar_ficha(self, screen, sp, motivo, fx, fy, k, culpable=False):
+        e = self.engine
+        d = SOSPECHOSOS_FICHA.get(sp["id"], {})
+        f = self._img("ficha_sospechoso", alto=int(786 * k))
+        if not f:
+            return
+        screen.blit(f, (fx, fy))
+        P = lambda x, y: (fx + int(x * k), fy + int(y * k))
+        tinta = (58, 38, 20)
+        # placa con el nombre
+        draw_text(screen, e.font_med, sp["nombre"], tinta, P(274, 96), center=True, shadow=False)
+        # foto
+        av = e.assets.load_portrait(sp["retrato"], (int(186 * k), int(186 * k)))
+        if av:
+            screen.blit(av, P(76, 200))
+        draw_text(screen, e.font_small, d.get("edad", "?"), tinta, P(372, 190), shadow=False)
+        draw_text(screen, e.font_tiny, sp["rol"], tinta, P(302, 301), shadow=False)
+        est = "CULPABLE" if culpable else ("DESCARTADO" if motivo else "SOSPECHOSO")
+        col = (150, 20, 20) if culpable else ((150, 30, 30) if motivo else (170, 100, 10))
+        draw_text(screen, e.font_tiny, "Estado:", tinta, P(298, 354), shadow=False)
+        draw_text(screen, e.font_small, est, col, P(298, 380), shadow=False)
+        texto = d.get("perfil", "")
+        if motivo:
+            texto += "  DESCARTADO: " + motivo
+        y = 482
+        for l in wrap_text(e.font_tiny, texto, int(388 * k))[:6]:
+            draw_text(screen, e.font_tiny, l, tinta, P(86, y), shadow=False)
+            y += 37
+        # sello
+        nombre = "sello_culpable" if culpable else ("sello_descartado" if motivo else "sello_sospechoso")
+        st = self._img(nombre, ancho=int(330 * k), rot=-9)
+        if st:
+            st = st.copy()
+            st.set_alpha(235 if (motivo or culpable) else 190)
+            screen.blit(st, st.get_rect(center=P(270, 560)))
+
+    def draw(self, screen):
+        e = self.engine
+        if self.fase == "derrota":
+            im = e.assets.load_image("caso_cerrado_derrota", (ANCHO, ALTO))
+            if im:
+                screen.blit(im, (0, 0))
+            else:
+                screen.fill((20, 20, 30))
+            panel = pygame.Rect(170, 556, 940, 72)
+            draw_panel(screen, panel, (10, 10, 16), (220, 180, 120), 215, 10, 2)
+            draw_text(screen, e.font_small, self.titulo + ": ", (255, 170, 140), (panel.x + 14, panel.y + 6), shadow=False)
+            y = panel.y + 28
+            for l in wrap_text(e.font_tiny, self.mensaje, panel.w - 28)[:2]:
+                draw_text(screen, e.font_tiny, l, (235, 235, 240), (panel.x + 14, y), shadow=False)
+                y += 18
+            return
+        sombra = pygame.Surface((ANCHO, ALTO), pygame.SRCALPHA)
+        sombra.fill((8, 10, 18, 238))
+        screen.blit(sombra, (0, 0))
+        n = e.inventory.count()
+        estado = estado_sospechosos(e)
+        listos = n >= PISTAS_MINIMAS
+        draw_text(screen, e.font_big, "¿QUIÉN ES EL CULPABLE?", (250, 214, 120), (640, 14), center=True)
+        draw_text(screen, e.font_small, f"Pruebas: {n}/{PISTAS_MINIMAS} para condenar" + ("" if listos else "  ·  con menos pruebas perderás"),
+                  (140, 240, 160) if listos else (255, 190, 140), (640, 58), center=True)
+        _boton(screen, e, self.rect_cerrar, "Salir", True, (110, 60, 60))
+        ra = self._img("icono_radio", alto=76)
+        if ra:
+            screen.blit(ra, self.rect_radio.topleft)
+        sp, motivo = estado[self.sel_i]
+        win = self.fase == "ganar"
+        self._dibujar_ficha(screen, sp, motivo, 40, 96, 0.76, culpable=win)
+        # sospechoso sentado
+        pose = 7 if self.fase in ("confirmar", "ganar") else (6 if motivo else (self.t // 70) % 2)
+        im = self._sentado(sp, pose)
+        pygame.draw.ellipse(screen, (0, 0, 0), pygame.Rect(540, 640, 270, 26))
+        if im:
+            screen.blit(im, im.get_rect(midbottom=(675, 658)))
+        else:
+            av = e.assets.load_portrait(sp["retrato"], (300, 300))
+            if av:
+                screen.blit(av, av.get_rect(midbottom=(675, 650)))
+        if self.fase == "elegir":
+            _boton(screen, e, self.rect_acusar, "ACUSAR" if not motivo else "DESCARTADO", not motivo, (130, 60, 60))
+        # miniaturas
+        mouse = pygame.mouse.get_pos()
+        for i, (s2, m2) in enumerate(estado):
+            r = self.thumbs[i]
+            act = i == self.sel_i
+            draw_panel(screen, r, (26, 30, 44) if not m2 else (24, 24, 28), (255, 226, 120) if act else ((200, 180, 120) if not m2 else (90, 90, 96)),
+                       240, 10, 4 if act else 2)
+            av = e.assets.load_portrait(s2["retrato"], (112, 112))
+            if av:
+                if m2:
+                    av = av.copy()
+                    av.fill((100, 100, 105, 255), special_flags=pygame.BLEND_RGBA_MULT)
+                screen.blit(av, (r.x + 24, r.y + 8))
+            draw_text(screen, e.font_tiny, s2["nombre"], (255, 255, 255) if not m2 else (150, 150, 155), (r.centerx, r.y + 126), center=True, shadow=False)
+            if m2:
+                st = self._img("sello_descartado", ancho=120, rot=-9)
+                if st:
+                    screen.blit(st, st.get_rect(center=(r.centerx, r.y + 78)))
+            else:
+                draw_text(screen, e.font_tiny, "sospechoso", (255, 210, 110), (r.centerx, r.y + 148), center=True, shadow=False)
+        vivos = sum(1 for _s, m in estado if not m)
+        draw_text(screen, e.font_small, f"Sospechosos: {vivos}/{len(SOSPECHOSOS)}", (220, 220, 230), (905, 664))
+        if self.aviso_t > 0:
+            pa = pygame.Rect(170, 640, 940, 56)
+            draw_panel(screen, pa, (10, 14, 24), (120, 200, 230), 245, 10, 2)
+            for j, l in enumerate(wrap_text(e.font_tiny, self.aviso, pa.w - 24)[:2]):
+                draw_text(screen, e.font_tiny, l, (200, 240, 255), (pa.x + 12, pa.y + 8 + j * 20), shadow=False)
         if self.fase == "confirmar":
             sombra2 = pygame.Surface((ANCHO, ALTO), pygame.SRCALPHA)
             sombra2.fill((0, 0, 0, 150))
@@ -2195,7 +2933,7 @@ class ExplorableScene(Scene):
             dx, dy = self.engine.touch_dir
         if not dx and not dy:
             return
-        vel = 4.8 * (1.8 if self.player_running else 1.0)
+        vel = 4.8 * (2.5 if self.player_running else 1.0)      # Ronda 9c: correr mas rapido (antes 1.8)
         n = math.hypot(dx, dy)
         vx, vy = dx / n * vel, dy / n * vel * 0.75
         if dx > 0:
@@ -2215,7 +2953,7 @@ class ExplorableScene(Scene):
             self.player_y = ny
             self.player_moving = True
         if self.player_moving:
-            self.player_anim += (0.30 if self.player_running else 0.17) * getattr(self.engine, 'patrick_anim_k', 1.0)
+            self.player_anim += (0.40 if self.player_running else 0.17) * getattr(self.engine, 'patrick_anim_k', 1.0)
 
     def _buscar_foco(self):
         px, py = self.player_x, self.player_y
@@ -2907,9 +3645,14 @@ class InvestigationScene(ExplorableScene):
         e = self.engine
         self.spawn_default = (220, 650)
         self.add_portal((20, 540, 150, 165), "pasillo_ascensores", "Salir al pasillo de ascensores", spawn=(1330, 640))
-        self.add_cont("s_escritorio", 370, 655, 150, "Escritorio", clue="evidencia_adn")
+        self.add_cont("s_escritorio", 370, 655, 150, "Escritorio", vacio="Notas sueltas y una taza fría. Todo muy a la vista: aquí no hay nada escondido.")   # Ronda 9c: demasiado evidente, ya no guarda pista
         self.add_cont("s_tablero", 920, 665, 135, "Tablero de corcho", vacio="Hilos rojos que unen fotos de medio campus. Mucho dibujo y ninguna prueba real.", bloquea=False)
-        self.add_cont("s_cajas_b", 1290, 660, 95, "Cajas de evidencias", clue="pista_investigacion_tablero")    # Ronda 9b: aqui esta ahora la pista que estaba en el tablero
+        self.add_cont("s_cajas_b", 1290, 660, 95, "Cajas de evidencias", vacio="Bolsas de evidencia vacías y etiquetadas.")      # Ronda 9c: ya no guarda pista
+        # Ronda 9c: pistas escondidas en elementos pintados del fondo (antes estaban en muebles muy evidentes)
+        self.add_hot("Caja de empalmes", (430, 545, 150, 50), clue="evidencia_adn", area=(460, 258, 40, 40))
+        self.add_hot("Cartel de advertencia", (1270, 545, 150, 50), clue="pista_investigacion_tablero", area=(1308, 388, 34, 44))
+        self.add_hot("Planilla de turnos", (590, 545, 140, 50), vacio="Turnos tachados y firmas de guardias. Nada que ver con el caso.", area=(622, 386, 36, 44))
+        self.add_hot("Rejilla de ventilación", (740, 545, 150, 50), vacio="Aire frío y polvo. Nadie ha tocado esta rejilla en años.", area=(756, 266, 50, 32))
         self.add_prop("ob_s_extintor", 1560, 548, altura=85, bloquea=False, decor=True)
         self.add_npc(WalkingNPC(e, "Kim Cho", e.cho, 1340, 1620, 670, target_h=290,
                                 portrait="kim_cho", pose="tablilla", rol="cho", speed=1.0))
@@ -3060,7 +3803,7 @@ class InterrogationScene(ExplorableScene):
 
     def acusar(self):
         # Ronda 9b: se puede acusar desde el principio; el resultado depende de las pruebas reunidas
-        self.engine.abrir_overlay(AccusationOverlay(self.engine, self._tras_acusacion))
+        self.engine.abrir_overlay(AccusationOverlayFicha(self.engine, self._tras_acusacion))
         return
         if self.engine.inventory.count() < PISTAS_MINIMAS:
             self.engine.dialogue.load_sequence([{"speaker": "Teresa Lisbon",
@@ -3072,7 +3815,8 @@ class InterrogationScene(ExplorableScene):
     def _tras_acusacion(self, ok):
         if ok:       # culpable acusado con pruebas suficientes: gana
             self.engine.sfx("puerta")
-            self.engine.change_scene("resuelto")
+            e_ = self.engine
+            e_.abrir_overlay(PersecucionOverlay(e_, lambda ok_: e_.change_scene("resuelto")))      # Ronda 9c: persecucion final
 
     def al_entrar(self):
         self.engine.dialogue.load_sequence([
@@ -3523,17 +4267,17 @@ class UniversityCourtScene(ExplorableScene):
         e = self.engine
         av = "baloncestista_retrato"
         if e.inventory.has_item("pista_cancha_guante"):
-            e.dialogue.load_sequence([{"speaker": "Capitán Rivas", "text": "Un trato es un trato, detective. Ya tienes lo que sabía. ¿Otra ronda por pura diversión?", "avatar": av}],
-                                     on_end=lambda: e.abrir_overlay(BasketOverlay(e, lambda ok: None)))
+            e.dialogue.load_sequence([{"speaker": "Capitán Rivas", "text": "Un trato es un trato, detective. Ya tienes lo que sabía. ¿Otro uno contra uno por pura diversión?", "avatar": av}],
+                                     on_end=lambda: e.abrir_overlay(Basket1v1Overlay(e, lambda ok: None)))
             return
         if not getattr(self, "_reto_visto", False):
             self._reto_visto = True
             seq = [{"speaker": "Capitán Rivas", "text": "Así que tú eres el famoso Patrick Jane. Dicen que lees la mente de la gente.", "avatar": av},
                    {"speaker": "Patrick Jane", "text": "Y tú tienes cara de saber algo que no me quieres contar.", "avatar": "patrick_picaro"},
-                   {"speaker": "Capitán Rivas", "text": "Quizá. Te propongo un trato: cinco tiros libres cada uno. Si me ganas, te cuento lo que vi anoche en esta cancha.", "avatar": av}]
+                   {"speaker": "Capitán Rivas", "text": "Quizá. Te propongo un trato: uno contra uno, a cinco puntos. Si me ganas, te cuento lo que vi anoche en esta cancha.", "avatar": av}]
         else:
-            seq = [{"speaker": "Capitán Rivas", "text": "¿Revancha? Cinco tiros cada uno. Cuando quieras.", "avatar": av}]
-        e.dialogue.load_sequence(seq, on_end=lambda: e.abrir_overlay(BasketOverlay(e, self._fin_reto)))
+            seq = [{"speaker": "Capitán Rivas", "text": "¿Revancha? Uno contra uno, a cinco. Cuando quieras.", "avatar": av}]
+        e.dialogue.load_sequence(seq, on_end=lambda: e.abrir_overlay(Basket1v1Overlay(e, self._fin_reto)))
 
     def _fin_reto(self, ok):
         e = self.engine
@@ -3564,7 +4308,7 @@ class UniversityCourtScene(ExplorableScene):
         if e.baloncestista.frames:
             rival = self.add_npc(WalkingNPC(
                 e, "Capitán Rivas", e.baloncestista, 1000, 1000, 640,
-                ["¿Eres el detective? Yo juego baloncesto, no a los misterios.", "Te reto a unos tiros libres."],
+                ["¿Eres el detective? Yo juego baloncesto, no a los misterios.", "Te reto a un uno contra uno."],
                 target_h=300, portrait="baloncestista_retrato", pose="idle", speed=0.0))
             rival.al_hablar = self._hablar_rival
             rival.idle_ticks = 5          # driblando en su sitio
