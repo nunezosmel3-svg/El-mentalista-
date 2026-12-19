@@ -125,13 +125,13 @@ CLUES = [
     # Ronda 9b: la pista del tablero de hilos rojos se cambio por otra distinta y ahora esta escondida en las cajas de evidencias.
     # (texto anterior: "Tablero con la red de conexiones": hilos rojos hacia el decano, Red John y una foto tachada del Dr. Derivada)
     dict(id="pista_investigacion_tablero", nombre="Registro de acceso al despacho", escena="sala_investigacion",
-         pos=(1325, 590), icono="pista_documentos_b", inv=None, importante=True, ally="lisbon",
+         pos=(1720, 590), icono="pista_documentos_b", inv=None, importante=True, ally="lisbon",
          jane="Pegada tras el cartel de advertencia, una hoja de registro: la noche del crimen alguien entró al despacho del decano con una tarjeta de profesor. La firma es ilegible, pero empieza por una D.",
          reaccion="¿Una D? Jane, hay muchos profesores con esa inicial. Necesito algo más sólido antes de acusar a nadie.",
          dato_lisbon="El registro marca una entrada a las 23:41, siete minutos antes de la hora de la muerte.",
          dato_cho="La tinta del registro coincide con los bolígrafos del departamento de matemáticas."),
     dict(id="evidencia_adn", nombre="Informe de ADN", escena="sala_investigacion",
-         pos=(480, 590), icono="pista_documentos_a", inv="evidencia_adn", importante=True, ally="cho",
+         pos=(700, 590), icono="pista_adn_carpeta", inv="evidencia_adn", importante=True, ally="cho",
          jane="Un informe de ADN doblado dentro de la caja de empalmes de la pared. El resultado... es muy interesante.",
          reaccion="El ADN de la taza coincide con un empleado de la universidad. Te mando el nombre.",
          dato_lisbon="Con este ADN ya podemos pedir una orden de interrogatorio formal.",
@@ -1165,7 +1165,7 @@ class WalkingNPC:
         return None
 
 
-def crear_fondo_ajustado(engine, nombre, stretch=1.0, espejo=1, alternos=None):
+def crear_fondo_ajustado(engine, nombre, stretch=1.0, espejo=1, alternos=None, zoom=1.0):
     """Escala el fondo a la altura de pantalla; stretch ensancha y espejo repite en espejo (escenarios más amplios)."""
     raw = engine.assets.load_image(nombre, None)
     if not raw:
@@ -1176,8 +1176,12 @@ def crear_fondo_ajustado(engine, nombre, stretch=1.0, espejo=1, alternos=None):
     if not raw:
         return None, ANCHO * 2
     rw, rh = raw.get_size()
-    w = int(rw * (ALTO / rh) * stretch)
-    base = pygame.transform.smoothscale(raw, (w, ALTO))
+    w = int(rw * (ALTO / rh) * stretch * zoom)
+    if zoom != 1.0:        # Ronda 9c: fondo ampliado (zoom>1): se escala y se recorta por arriba, el suelo queda abajo
+        hz = int(ALTO * zoom)
+        base = pygame.transform.smoothscale(raw, (w, hz)).subsurface((0, hz - ALTO, w, ALTO)).copy()
+    else:
+        base = pygame.transform.smoothscale(raw, (w, ALTO))
     try:
         if not engine.assets._tiene_alfa(base):
             base = base.convert()
@@ -1807,20 +1811,34 @@ class BasketOverlay(Overlay):
 class Basket1v1Overlay(BasketOverlay):
     """Ronda 9c: uno contra uno a 5 puntos (sustituye a los tiros libres; BasketOverlay queda intacto).
     Flechas / A-D: moverse. [E]/Espacio: tirar (ataque) o robar / tapar (defensa). [F]/Mayus: finta (regate rapido que aturde al defensor cercano).
-    Tambien hay botones en pantalla para el movil."""
+    Tambien hay botones en pantalla para el movil. Sprites sin balon (bk_*): el balon se dibuja aparte (bk_balon) y solo lo lleva el atacante."""
 
     META = 5
     SUELO = 600
-    X_MIN, X_MAX = 130, 940
+    X_MIN, X_MAX = 130, 880
+    HOOP = (981, 340)                  # centro del aro sobre la canasta bk_canasta_der (ver _preparar_cancha)
+    # factores de escala (cada hoja tiene su propia escala) para que Patrick mida ~280 px y el rival ~300 px de pie
+    ESC = {"bk_pat_tiro": 0.81, "bk_pat_corre": 1.14, "bk_pat_camina": 1.14,
+           "bk_riv_tiro": 0.96, "bk_riv_corre": 0.96, "bk_riv_defensa": 0.96, "bk_riv_lateral": 0.96, "bk_riv_siu": 1.05}
+    NFR = {"bk_pat_tiro": 11, "bk_pat_corre": 12, "bk_pat_camina": 12,
+           "bk_riv_tiro": 8, "bk_riv_corre": 8, "bk_riv_defensa": 8, "bk_riv_lateral": 8, "bk_riv_siu": 8}
 
     def __init__(self, engine, al_cerrar):
-        super().__init__(engine, al_cerrar)
+        # no se llama a BasketOverlay.__init__ (cargaba sprites antiguos con balon y escalaba el fondo cada vez)
+        Overlay.__init__(self, engine, al_cerrar)
+        import random as _r
+        self.rnd = _r.Random()
+        self.puntos = {"p": 0, "r": 0}
+        self.n = {"p": 0, "r": 0}
         self.suelo = self.SUELO
         self.fase = "intro"
+        self.t_fase = 0
+        self.tiro_ok = False
+        self.bola = None
         self.texto = "¡Uno contra uno a 5 puntos! Mueve con las flechas (A/D), tira con E o TIRAR."
         self.keys = set()
         self.touch_dir = 0
-        self.x = {"p": 300.0, "r": 520.0}
+        self.x = {"p": 420.0, "r": 640.0}
         self.poss = "p"
         self.stun = {"p": 0, "r": 0}
         self.cd_finta = {"p": 0, "r": 0}
@@ -1832,10 +1850,61 @@ class Basket1v1Overlay(BasketOverlay):
         self.bloqueo = False
         self.bloq_en = -1
         self.mueve = {"p": False, "r": False}
+        self.seqs = {"p": [0, 1, 2, 3, 4, 5, 5, 6, 7, 8, 9, 10], "r": [0, 1, 2, 3, 4, 5, 6, 7]}
+        self.seq = self.seqs["p"]
+        self.rel = {"p": 5, "r": 4}          # indice del fotograma en el que el balon sale de las manos
+        self.soltado = False
+        self.seq_t = 0
+        self.rect_cerrar = pygame.Rect(ANCHO - 170, 16, 140, 40)
         self.rect_izq = pygame.Rect(30, 632, 96, 70)
         self.rect_der = pygame.Rect(136, 632, 96, 70)
         self.rect_finta = pygame.Rect(880, 632, 150, 70)
         self.rect_acc = pygame.Rect(1050, 632, 200, 70)
+        self._preparar_cancha()
+
+    # ---------- recursos (se calculan una sola vez y se guardan en el motor: evita tirones en el movil) ----------
+    def _preparar_cancha(self):
+        e = self.engine
+        c = getattr(e, "_cache_1v1", None)
+        if c is None:
+            a = e.assets
+            c = {}
+            raw = a.load_image("esena_universidad_cancha", None)
+            if raw:
+                w = int(raw.get_width() * ALTO / raw.get_height())
+                big = pygame.transform.smoothscale(raw, (w, ALTO))
+                c["fondo"] = big.subsurface((max(0, w - ANCHO), 0, ANCHO, ALTO)).copy().convert()       # lado derecho de la pista
+            else:
+                c["fondo"] = None
+            can = a.load_sprite_fijo("bk_canasta_der", "sprites")
+            if can:
+                k = 0.62
+                c["canasta"] = pygame.transform.smoothscale(can, (int(can.get_width() * k), int(can.get_height() * k)))
+            else:
+                c["canasta"] = None
+            bal = a.load_sprite_fijo("bk_balon", "sprites")
+            c["balon"] = pygame.transform.smoothscale(bal, (36, 36)) if bal else None
+            c["sombra"] = pygame.Surface((ANCHO, ALTO), pygame.SRCALPHA)
+            c["sombra"].fill((0, 0, 0, 60))
+            c["frames"] = {}
+            for pref, esc in self.ESC.items():
+                lst = []
+                for i in range(1, self.NFR[pref] + 1):
+                    im = a.load_sprite_fijo(f"{pref}_{i}", "sprites")
+                    if im:
+                        im = pygame.transform.smoothscale(im, (max(1, int(im.get_width() * esc)), max(1, int(im.get_height() * esc))))
+                        lst.append((im, pygame.transform.flip(im, True, False), im.get_bounding_rect()))
+                c["frames"][pref] = lst
+            e._cache_1v1 = c
+        self.fondo = c["fondo"]
+        self.canasta = c["canasta"]
+        self.balon = c["balon"]
+        self.sombra = c["sombra"]
+        self.F = c["frames"]
+
+    def _frame(self, pref, i):
+        lst = self.F.get(pref) or []
+        return lst[int(i) % len(lst)] if lst else None
 
     # ---------- control ----------
     def _dir_p(self):
@@ -1874,7 +1943,6 @@ class Basket1v1Overlay(BasketOverlay):
 
     def _accion(self):
         if self.fase == "intro":
-            self.poss = "p"
             self._reiniciar_posesion("p", "¡Tienes el balón! Tira cuando estés bien situado.")
         elif self.fase == "fin":
             if self.t_fase > 20:
@@ -1890,8 +1958,8 @@ class Basket1v1Overlay(BasketOverlay):
     # ---------- reglas ----------
     def _reiniciar_posesion(self, quien, texto=""):
         self.poss = quien
-        self.x = {"p": 300.0, "r": 300.0}
-        self.x["r" if quien == "p" else "p"] = 520.0
+        otro = "r" if quien == "p" else "p"
+        self.x = {quien: 420.0, otro: 640.0}
         self.stun = {"p": 0, "r": 0}
         self.dash = {"p": 0, "r": 0}
         self.cd_acc = 20
@@ -1904,7 +1972,7 @@ class Basket1v1Overlay(BasketOverlay):
         elif quien == "p":
             self.texto = "Tu balón. Busca el hueco y tira."
         else:
-            self.texto = "Balón del rival: defiende y roba (TAPAR/ROBAR cerca de él)."
+            self.texto = "Balón del rival: defiende y roba (ROBAR cerca de él)."
         self._cambiar("juego")
 
     def _prob_tiro(self, quien):
@@ -1932,7 +2000,7 @@ class Basket1v1Overlay(BasketOverlay):
         self.seq = self.seqs[quien]
         otro = "r" if quien == "p" else "p"
         dd = abs(self.x[otro] - self.x[quien])
-        self.bloq_en = 20 if (quien == "p" and dd < 110 and self.rnd.random() < 0.28) else -1   # el rival intenta taponar
+        self.bloq_en = 14 if (quien == "p" and dd < 110 and self.rnd.random() < 0.28) else -1   # el rival intenta taponar
         self.texto = "¡Tira!" if quien == "p" else "El rival tira..."
         self._cambiar("tiro")
 
@@ -1997,7 +2065,8 @@ class Basket1v1Overlay(BasketOverlay):
             self._upd_juego()
         elif self.fase == "tiro":
             self._upd_tiro()
-        elif self.fase == "resultado" and self.t_fase > 60:
+        elif self.fase == "resultado" and self.t_fase > (90 if getattr(self, "_celebra", False) else 60):
+            self._celebra = False
             self._siguiente_posesion()
 
     def _mover(self, q, d, vel):
@@ -2011,9 +2080,7 @@ class Basket1v1Overlay(BasketOverlay):
 
     def _upd_juego(self):
         att = self.poss
-        de = "r" if att == "p" else "p"
         self._mover("p", self._dir_p(), 4.4)
-        # IA del rival
         if att == "p":                       # el rival defiende
             meta = max(self.X_MIN, min(self.X_MAX, self.x["p"] + 130))
             d = 0 if abs(self.x["r"] - meta) < 8 else (1 if meta > self.x["r"] else -1)
@@ -2037,7 +2104,6 @@ class Basket1v1Overlay(BasketOverlay):
 
     def _upd_tiro(self):
         att = self.poss
-        de = "r" if att == "p" else "p"
         self.seq_t += 1
         if att == "p" and self.bloq_en >= 0 and self.seq_t == self.bloq_en and not self.soltado:
             if abs(self.x["p"] - self.x["r"]) < 125:
@@ -2046,7 +2112,7 @@ class Basket1v1Overlay(BasketOverlay):
         paso = self.seq_t // 4
         if not self.soltado and self.seq[min(paso, len(self.seq) - 1)] >= self.rel[att]:
             self.soltado = True
-            self.bola = {"u": 0.0, "ok": self.tiro_ok, "t": 0}
+            self.bola = {"u": 0.0, "ok": self.tiro_ok, "t": 0, "p0": self._mano(att)}
         if self.bola is not None:
             self.bola["u"] = min(1.0, self.bola["u"] + 0.03)
             if self.bola["u"] >= 1.0:
@@ -2054,7 +2120,8 @@ class Basket1v1Overlay(BasketOverlay):
             if self.bola["t"] > 40:
                 if self.tiro_ok:
                     self.puntos[att] += 1
-                    self.texto = "¡Canasta de Patrick!" if att == "p" else "Canasta del rival."
+                    self.texto = "¡Canasta de Patrick!" if att == "p" else "Canasta del rival... ¡SIUUU!"
+                    self._celebra = (att == "r")
                 else:
                     self.texto = "Falló... rebote para el defensor."
                 self.engine.sfx("pista" if self.tiro_ok and att == "p" else "click")
@@ -2062,71 +2129,89 @@ class Basket1v1Overlay(BasketOverlay):
                 self._cambiar("resultado")
 
     # ---------- dibujo ----------
+    def _mano(self, q):
+        """Posicion de las manos del tirador en el fotograma actual (sale de la caja del sprite)."""
+        pref = "bk_pat_tiro" if q == "p" else "bk_riv_tiro"
+        fr = self._frame(pref, self.seq[min(self.seq_t // 4, len(self.seq) - 1)])
+        if not fr:
+            return (self.x[q] + 30, self.suelo - 250)
+        im, _fl, br = fr
+        return (self.x[q] + 22, self.suelo - im.get_height() + br.top + 10)
+
     def _pos_bola(self):
         b = self.bola
         hx, hy = self.HOOP
-        att = self.poss
-        x0, y0 = self.x[att] + 45, self.suelo - (300 if att == "p" else 370)
+        x0, y0 = b["p0"]
         u = b["u"]
         if u < 1.0:
-            return (x0 + (hx - x0) * u, y0 + (hy - y0) * u - 4 * 170 * u * (1 - u))
+            return (x0 + (hx - x0) * u, y0 + (hy - y0) * u - 4 * 120 * u * (1 - u))
         k = b["t"]
         if b["ok"]:
             return (hx, hy + min(k, 30) * 3.2)
         return (hx + k * 3.0, hy - 40 * math.sin(min(k, 20) / 20 * math.pi) + max(0, k - 10) * 5.5)
 
-    def _blit_j(self, screen, q, img, margen, flip):
-        if not img:
-            return
-        if flip:
-            img = pygame.transform.flip(img, True, False)
-        screen.blit(img, img.get_rect(midbottom=(int(self.x[q]), self.suelo + margen)))
+    def _sprite_jugador(self, q):
+        """(imagen, mira_izquierda) del jugador q segun la fase y lo que hace."""
+        att = self.poss
+        defiende = q != att
+        otro = "r" if q == "p" else "p"
+        mira_izq = defiende and self.x[otro] < self.x[q]
+        mueve = self.mueve[q]
+        pat = q == "p"
+        t = self.t
+        if self.fase == "intro":
+            pref, i = ("bk_pat_camina", 0) if pat else ("bk_riv_defensa", (t // 10) % 8)
+        elif self.fase == "tiro" and q == att:
+            pref = "bk_pat_tiro" if pat else "bk_riv_tiro"
+            i = self.seq[min(self.seq_t // 4, len(self.seq) - 1)]
+            if self.bloqueo:
+                i = 0
+        elif self.fase == "resultado" and q == "r" and getattr(self, "_celebra", False):
+            pref, i = "bk_riv_siu", min(7, self.t_fase // 9)             # celebracion "SIU"
+        elif self.fase == "resultado" and pat and self.puntos["p"] > 0 and not self.bloqueo and q == att and self.tiro_ok:
+            pref, i = "bk_pat_tiro", 6                                  # brazos en alto tras encestar
+        elif pat:
+            pref, i = ("bk_pat_corre", (t // 4) % 12) if mueve else ("bk_pat_camina", 0)
+        else:
+            if defiende:
+                pref, i = ("bk_riv_lateral", (t // 5) % 8) if mueve else ("bk_riv_defensa", (t // 12) % 8)
+            else:
+                pref, i = ("bk_riv_corre", (t // 4) % 8) if mueve else ("bk_riv_defensa", (t // 12) % 8)
+        fr = self._frame(pref, i)
+        return (fr, mira_izq) if fr else (None, mira_izq)
 
     def draw(self, screen):
         e = self.engine
         if self.fondo:
             screen.blit(self.fondo, (0, 0))
-        sombra = pygame.Surface((ANCHO, ALTO), pygame.SRCALPHA)
-        sombra.fill((0, 0, 0, 90))
-        screen.blit(sombra, (0, 0))
+        else:
+            screen.fill((30, 60, 110))
+        screen.blit(self.sombra, (0, 0))
         hx, hy = self.HOOP
-        pygame.draw.rect(screen, (235, 235, 240), (hx + 12, hy - 130, 14, 160), border_radius=3)
-        pygame.draw.rect(screen, (245, 245, 250), (hx + 4, hy - 120, 22, 110), border_radius=3)
-        pygame.draw.rect(screen, (200, 60, 50), (hx + 8, hy - 70, 14, 38), 2)
-        for k in range(-3, 4):
-            pygame.draw.line(screen, (235, 235, 235), (hx - 34 + k * 10, hy + 2), (hx - 26 + k * 6, hy + 40), 2)
-        pygame.draw.ellipse(screen, (240, 110, 30), (hx - 36, hy - 8, 72, 16), 4)
+        if self.canasta:
+            screen.blit(self.canasta, self.canasta.get_rect(midbottom=(hx + 115, self.suelo + 16)))
         att = self.poss
-        de = "r" if att == "p" else "p"
-        jug = []
-        for q in ("p", "r"):
-            drs = self.dr_p if q == "p" else self.dr_r
-            fr = self.fr_p if q == "p" else self.fr_r
-            otro = "r" if q == "p" else "p"
-            mira_izq = self.x[otro] < self.x[q] if q == de else False
-            if self.fase == "intro":
-                img, m = drs[(self.t // 5) % len(drs)] if drs else (None, 0)
-            elif self.fase == "tiro" and q == att and fr:
-                i = self.seq[min(self.seq_t // 4, len(self.seq) - 1)]
-                img, m = fr[min(i, len(fr) - 1)]
-                if self.bloqueo:
-                    img, m = fr[0]
-            elif drs:
-                vel = 4 if self.mueve[q] else 9
-                img, m = drs[(self.t // vel) % len(drs)]
-            else:
-                img, m = None, 0
-            if self.stun[q] > 0 and (self.t // 3) % 2 == 0:
-                img = None
-            jug.append((q, img, m, mira_izq))
-        for q, img, m, fl in jug:
-            pygame.draw.ellipse(screen, (0, 0, 0), pygame.Rect(int(self.x[q]) - 60, self.suelo - 10, 120, 20))
-            self._blit_j(screen, q, img, m, fl)
-        if self.bola is not None:
-            bx, by = self._pos_bola()
-            pygame.draw.circle(screen, (225, 105, 35), (int(bx), int(by)), 17)
-            pygame.draw.circle(screen, (60, 30, 15), (int(bx), int(by)), 17, 2)
-            pygame.draw.line(screen, (60, 30, 15), (int(bx) - 17, int(by)), (int(bx) + 17, int(by)), 2)
+        # jugadores (el mas cercano a la camara -sin profundidad- se dibuja despues: atacante encima)
+        orden = ("r", "p") if att == "p" else ("p", "r")
+        for q in orden:
+            fr, fl = self._sprite_jugador(q)
+            pygame.draw.ellipse(screen, (0, 0, 0), pygame.Rect(int(self.x[q]) - 55, self.suelo - 10, 110, 20))
+            if fr and not (self.stun[q] > 0 and (self.t // 3) % 2 == 0):
+                im = fr[1] if fl else fr[0]
+                screen.blit(im, im.get_rect(midbottom=(int(self.x[q]), self.suelo)))
+        # balon: botando junto al atacante, en las manos al tirar, o en vuelo
+        if self.balon:
+            if self.bola is not None:
+                bx, by = self._pos_bola()
+                screen.blit(self.balon, self.balon.get_rect(center=(int(bx), int(by))))
+            elif self.fase == "tiro":
+                mx, my = self._mano(att)
+                screen.blit(self.balon, self.balon.get_rect(center=(int(mx), int(my))))
+            elif self.fase in ("juego", "intro") and att:
+                rebote = abs(math.sin(self.t * 0.16)) if self.fase == "juego" else 0.4
+                bx = self.x[att] + 46
+                by = self.suelo - 14 - rebote * 105
+                screen.blit(self.balon, self.balon.get_rect(center=(int(bx), int(by))))
         # marcador
         draw_panel(screen, pygame.Rect(30, 16, 520, 84), (20, 20, 30), (220, 190, 130), 235, 10, 3)
         draw_text(screen, e.font_big, f"Patrick {self.puntos['p']}  -  {self.puntos['r']} Rival", (255, 255, 255), (50, 24))
@@ -2138,7 +2223,6 @@ class Basket1v1Overlay(BasketOverlay):
             if att == "p" and self.fase == "juego":
                 seg = max(0, self.reloj // 60)
                 draw_text(screen, e.font_small, f"Reloj: {seg}s", (255, 255, 255) if seg > 4 else (255, 120, 100), (570, 70))
-        # botones en pantalla (movil)
         if self.fase in ("juego", "tiro"):
             _boton(screen, e, self.rect_izq, "<", True, (50, 70, 110))
             _boton(screen, e, self.rect_der, ">", True, (50, 70, 110))
@@ -2470,7 +2554,7 @@ SOSPECHOSOS_FICHA = {
     "derivada": dict(edad="52", sent="derivada", perfil="Profesor de cálculo y mano derecha académica del decano. Impecable en público, obsesivo con las matemáticas. Nadie sabe dónde estaba a las 23:30."),
     "ortega": dict(edad="41", sent="ortega", perfil="Profesor de historia. Siempre llega tarde y se queja de los recortes del decano. Su despacho está pegado al del decano."),
     "clara": dict(edad="34", sent="clara", perfil="Enfermera de pediatría. Hace turnos dobles y conoce cada rincón del hospital. Esa noche estaba de guardia."),
-    "medico": dict(edad="47", sent=None, perfil="Médico de guardia. Firmó el parte del decano sin pedir autopsia. Asegura que siguió el protocolo."),
+    "medico": dict(edad="47", sent="medico", perfil="Médico de guardia. Firmó el parte del decano sin pedir autopsia. Asegura que siguió el protocolo."),
     "nathalia": dict(edad="26", sent="nathalia", perfil="Ayudante del decano. Lleva su agenda y tiene copia de las llaves del despacho. La vieron salir con prisa."),
     "rivas": dict(edad="28", sent="rivas", perfil="Capitán del equipo de baloncesto. Entrena de noche en la cancha. Le debe una beca al decano."),
 }
@@ -3637,24 +3721,39 @@ class InvestigationScene(ExplorableScene):
     PADRE = "pasillo_ascensores"
 
     def __init__(self, engine):
-        bg, w = crear_fondo_ajustado(engine, "esena_investigacion_nueva", alternos=["esena_investigacion"])
-        super().__init__(engine, "sala_investigacion", bg, w, floor=(535, 708), margen=(60, 60), smin=0.92)
+        bg, w = crear_fondo_ajustado(engine, "esena_investigacion_nueva", alternos=["esena_investigacion"], zoom=1.3)   # Ronda 9c: fondo ampliado
+        super().__init__(engine, "sala_investigacion", bg, w, floor=(485, 708), margen=(60, 60), smin=0.92)
 
     def build_objetos(self):
-        """Sala de investigacion (pasillo nuevo, vacio): objetos recortados de la hoja del sotano/investigacion."""
+        """Sala de investigacion (fondo ampliado x1.3): laboratorio con los objetos de la hoja nueva (Ronda 9c).
+        Se quitaron el escritorio y el tablero de corcho. Las pistas siguen en elementos pintados del fondo."""
         e = self.engine
-        self.spawn_default = (220, 650)
-        self.add_portal((20, 540, 150, 165), "pasillo_ascensores", "Salir al pasillo de ascensores", spawn=(1330, 640))
-        self.add_cont("s_escritorio", 370, 655, 150, "Escritorio", vacio="Notas sueltas y una taza fría. Todo muy a la vista: aquí no hay nada escondido.")   # Ronda 9c: demasiado evidente, ya no guarda pista
-        self.add_cont("s_tablero", 920, 665, 135, "Tablero de corcho", vacio="Hilos rojos que unen fotos de medio campus. Mucho dibujo y ninguna prueba real.", bloquea=False)
-        self.add_cont("s_cajas_b", 1290, 660, 95, "Cajas de evidencias", vacio="Bolsas de evidencia vacías y etiquetadas.")      # Ronda 9c: ya no guarda pista
+        self.spawn_default = (300, 640)
+        self.add_portal((10, 490, 170, 215), "pasillo_ascensores", "Salir al pasillo de ascensores", spawn=(1330, 640))
+        pass  # (quitado Ronda 9c) self.add_cont("s_escritorio", 370, 655, 150, "Escritorio", vacio="...")
+        pass  # (quitado Ronda 9c) self.add_cont("s_tablero", 920, 665, 135, "Tablero de corcho", vacio="...", bloquea=False)
+        pass  # (quitado Ronda 9c) self.add_cont("s_cajas_b", 1290, 660, 95, "Cajas de evidencias", vacio="...")
+        # --- laboratorio ---
+        self.add_cont("lab_estante", 470, 550, 185, "Estante metálico", vacio="Rejillas vacías y polvo. Alguien retiró todo hace tiempo.")
+        yb = 565
+        self.add_cont("lab_banco", 980, yb, 230, "Banco de laboratorio", vacio="Instrumentos limpios y calibrados. Aquí solo se analiza; no se esconde nada.",
+                      y_orden=yb - 140)
+        self.add_prop("ob_lab_microscopio", 912, yb - 115, altura=92, bloquea=False)
+        self.add_prop("ob_lab_computadora", 985, yb - 115, altura=84, bloquea=False)
+        self.add_prop("ob_lab_tubos", 1052, yb - 115, altura=78, bloquea=False)
+        yv = 555
+        self.add_cont("lab_vitrina", 1500, yv, 185, "Vitrina de laboratorio", vacio="Material de vidrio bajo llave. Nada fuera de su sitio.", y_orden=yv - 190)
+        self.add_prop("ob_lab_centrifuga", 1445, yv - 181, altura=64, bloquea=False)
+        self.add_prop("ob_lab_petri", 1550, yv - 181, altura=44, bloquea=False)
+        for _x, _y, _w in ((470, 550, 240), (980, yb, 190), (1500, yv, 225)):      # no se puede pasar por detras de los muebles
+            self.obstacles.append(pygame.Rect(_x - _w // 2, 485, _w, _y - 485))
         # Ronda 9c: pistas escondidas en elementos pintados del fondo (antes estaban en muebles muy evidentes)
-        self.add_hot("Caja de empalmes", (430, 545, 150, 50), clue="evidencia_adn", area=(460, 258, 40, 40))
-        self.add_hot("Cartel de advertencia", (1270, 545, 150, 50), clue="pista_investigacion_tablero", area=(1308, 388, 34, 44))
-        self.add_hot("Planilla de turnos", (590, 545, 140, 50), vacio="Turnos tachados y firmas de guardias. Nada que ver con el caso.", area=(622, 386, 36, 44))
-        self.add_hot("Rejilla de ventilación", (740, 545, 150, 50), vacio="Aire frío y polvo. Nadie ha tocado esta rejilla en años.", area=(756, 266, 50, 32))
-        self.add_prop("ob_s_extintor", 1560, 548, altura=85, bloquea=False, decor=True)
-        self.add_npc(WalkingNPC(e, "Kim Cho", e.cho, 1340, 1620, 670, target_h=290,
+        self.add_hot("Caja de empalmes", (620, 495, 170, 55), clue="evidencia_adn", area=(676, 126, 48, 58))
+        self.add_hot("Cartel de advertencia", (1660, 495, 170, 55), clue="pista_investigacion_tablero", area=(1700, 290, 44, 52))
+        self.add_hot("Planilla de turnos", (790, 495, 120, 55), vacio="Turnos tachados y firmas de guardias. Nada que ver con el caso.", area=(810, 290, 40, 50))
+        self.add_hot("Rejilla de ventilación", (1130, 495, 140, 55), vacio="Aire frío y polvo. Nadie ha tocado esta rejilla en años.", area=(986, 130, 60, 46))
+        self.add_prop("ob_s_extintor", 1900, 520, altura=100, bloquea=False, decor=True)
+        self.add_npc(WalkingNPC(e, "Kim Cho", e.cho, 1740, 2100, 660, target_h=290,
                                 portrait="kim_cho", pose="tablilla", rol="cho", speed=1.0))
 
     def build(self):
@@ -3706,8 +3805,7 @@ class ArchiveScene(ExplorableScene):
         self.add_cont("caja_electrica_n", 1985, 492, 400, "Caja de fusibles", clue="pista_archivo_tarjeta", bloquea=False,
                       puzzle="fusibles")   # movida a la izquierda para que se vea entera; pegada a la pared, a la derecha de la puerta
         self.add_cont("s_baul", 1960, 650, 65, "Baúl militar", vacio="Material de oficina viejo.", falsa="falsa_llave")
-        self.add_cont("s_puerta", 1817, 478, 300, "Puerta 104", vacio="Puerta 104: un trastero vacío, cerrado desde hace años. Nada que ver con el caso.",
-                      bloquea=False, zona=(1740, 520, 160, 120))     # animacion de apertura sobre la puerta pintada del fondo
+        pass  # (quitada Ronda 9c a peticion) self.add_cont("s_puerta", 1817, 478, 300, "Puerta 104", vacio="Puerta 104: un trastero vacío, cerrado desde hace años. Nada que ver con el caso.",                       bloquea=False, zona=(1740, 520, 160, 120))     # animacion de apertura sobre la puerta pintada del fondo
         self.add_cont("s_caja_carton", 1110, 655, 62, "Caja de cartón", vacio="Facturas y carpetas sin rotular. Nada útil.")
         self.add_cont("s_comoda", 1250, 648, 100, "Cómoda de cajones", vacio="Cinta, clavos y un martillo. Nada fuera de lugar.")
         self.add_npc(WalkingNPC(e, "Kim Cho", e.cho, 960, 1240, 660, target_h=290,
@@ -3765,7 +3863,7 @@ class InterrogationScene(ExplorableScene):
         bg, w = crear_fondo_ajustado(engine, "esenario_interrogatorio_cbi")
         self.nuevo = bg is not None      # sala C.B.I. nueva; si falta, se usa el fondo anterior
         if self.nuevo:
-            super().__init__(engine, "interrogatorio", bg, w, floor=(545, 712), margen=(60, 60), smin=0.92)
+            super().__init__(engine, "interrogatorio", bg, w, floor=(535, 712), margen=(60, 60), smin=0.92)
         else:
             bg, w = crear_fondo_ajustado(engine, "esenario_interrogatorio", stretch=1.9)
             super().__init__(engine, "interrogatorio", bg, w, floor=(480, 708), margen=(60, 60), smin=0.9)
@@ -3775,13 +3873,18 @@ class InterrogationScene(ExplorableScene):
         self.spawn_default = (210, 680)
         self.add_portal((20, 540, 190, 170), "pasillo_ascensores", "Salir al pasillo de ascensores",
                         spawn=(1980, 640), flecha_dir="izq")
-        self.obstacles.append(pygame.Rect(455, 575, 415, 60))     # mesa
-        self.obstacles.append(pygame.Rect(340, 565, 130, 55))     # silla izquierda
-        self.obstacles.append(pygame.Rect(850, 565, 140, 55))     # silla derecha
-        self.add_accion((470, 645, 400, 67), "Acusar al culpable", self.acusar)
+        pass  # (quitado Ronda 9c: el fondo nuevo esta vacio; mesa y sillas ahora son objetos aparte) self.obstacles.append(pygame.Rect(455, 575, 415, 60))     # mesa
+        pass  # (quitado Ronda 9c) self.obstacles.append(pygame.Rect(340, 565, 130, 55))     # silla izquierda
+        pass  # (quitado Ronda 9c) self.obstacles.append(pygame.Rect(850, 565, 140, 55))     # silla derecha
+        # Ronda 9c: fondo nuevo de la sala con sus objetos aparte (cada uno con su colision para que Patrick no los atraviese)
+        self.add_prop("ob_i_silla", 450, 640, altura=150, prof=26, col=0.55)
+        self.add_prop("ob_i_silla", 830, 640, altura=150, prof=26, col=0.55, flip=True)
+        self.add_prop("ob_i_mesa", 640, 655, altura=175, prof=48, col=0.9)
+        self.add_prop("ob_i_archivador", 1165, 585, altura=185, prof=30, col=0.9)
+        self.add_accion((470, 662, 340, 50), "Acusar al culpable", self.acusar)
         self.add_npc(WalkingNPC(e, "Teresa Lisbon", e.lisbon, 250, 250, 610, target_h=280,
                                 portrait="lisbon_seria", pose="brazos", rol="lisbon"))
-        self.add_npc(WalkingNPC(e, "Kim Cho", e.cho, 980, 1260, 620, target_h=290,
+        self.add_npc(WalkingNPC(e, "Kim Cho", e.cho, 880, 1030, 620, target_h=290,
                                 portrait="kim_cho", pose="quieto", rol="cho", speed=1.0))
 
     def build(self):
@@ -4204,16 +4307,19 @@ class UniversityHallScene(ExplorableScene):
                         spawn=(260, 650), sfx="puerta", flecha_dir="arriba")
         # pared (sin colision)
         self.add_prop("ob_u_banner", 478, 340, altura=205, bloquea=False, decor=True)        # sobre los casilleros (Ronda 9b)
-        self.add_prop("ob_u_tablon_1", 690, 392, altura=88, bloquea=False, decor=True)
+        pass  # (quitado Ronda 9c) self.add_prop("ob_u_tablon_1", 690, 392, altura=88, bloquea=False, decor=True)
         self.add_prop("ob_u_tablon_2", 1625, 405, altura=112, bloquea=False, decor=True)
         self.add_prop("ob_u_aulas", 1010, 178, altura=30, bloquea=False, decor=True)
         self.add_prop("ob_u_placa101", 1405, 262, altura=22, bloquea=False, decor=True)
         # suelo (con colision)
         self.add_prop("ob_u_planta_1", 70, 625, altura=170)
-        self.add_prop("ob_u_banco_1", 260, 672, altura=105)
-        self.add_cont("u_casilleros", 482, 552, 212, "Casillero con candado", clue="pista_universidad_pasillo_apuntes",
-                      zona=(395, 580, 190, 80))   # Ronda 9b: pegados a la pared izquierda; con animacion de apertura
-        self.add_prop("ob_u_planta_2", 1120, 602, altura=150)
+        self.add_prop("ob_u_banco_1", 260, 672, altura=150)          # Ronda 9c: banco mas grande (antes altura=105)
+        pass  # (quitado Ronda 9c) self.add_cont("u_casilleros", 482, 552, 212, "Casillero con candado", clue="pista_universidad_pasillo_apuntes", zona=(395, 580, 190, 80))
+        pass  # (quitada Ronda 9c) self.add_prop("ob_u_planta_2", 1120, 602, altura=150)
+        # Ronda 9c: los casilleros con animacion son los pintados en la pared derecha del fondo
+        self.casillero_der = self.add_hot("Casillero con candado", (1815, 640, 190, 72), clue="pista_universidad_pasillo_apuntes",
+                                          area=(1906, 196, 52, 402))
+        self._casillero_t = None
         self.add_prop("ob_u_planta_3", 1560, 618, altura=150)
         self.add_prop("ob_u_banco_2", 1710, 660, altura=88)
         self.add_cont("papelera", 1930, 692, 90, "Papelera", vacio="Papel de caramelo y apuntes tachados sin valor.", falsa="falsa_labios")
@@ -4225,6 +4331,31 @@ class UniversityHallScene(ExplorableScene):
                  "El Dr. Derivada era muy... puntual. Siempre cerraba su despacho a las once y cuarenta.",
                  "Si busca apuntes, mire los casilleros. Los alumnos dejan de todo."],
                 target_h=270, portrait="secundario_profesor", pose="idle", speed=1.2))
+
+    def render_extra(self, screen, cam):
+        """Animacion de apertura del casillero pintado (3.ª puerta de la pared derecha): la puerta gira y deja ver el interior."""
+        es = getattr(self, "casillero_der", None)
+        if es is None or self.bg is None:
+            return
+        abierto = es.revisado or (es.clue and self.engine.inventory.has_item(es.clue))
+        if abierto and self._casillero_t is None:
+            self._casillero_t = self.t
+        if self._casillero_t is None:
+            return
+        p = min(1.0, (self.t - self._casillero_t) / 16.0)
+        x0, y0, w0, h0 = 1907, 197, 50, 400
+        sx = x0 - cam
+        if sx > ANCHO or sx + w0 < 0:
+            return
+        pygame.draw.rect(screen, (26, 34, 52), (sx, y0, w0, h0))                    # interior oscuro
+        pygame.draw.rect(screen, (60, 78, 108), (sx + 2, y0 + 120, w0 - 4, 4))       # baldas
+        pygame.draw.rect(screen, (60, 78, 108), (sx + 2, y0 + 260, w0 - 4, 4))
+        pygame.draw.rect(screen, (150, 120, 70), (sx + 8, y0 + 96, 28, 24))          # apuntes guardados
+        if p < 1.0 or True:
+            ancho = max(6, int(w0 * (1.0 - 0.8 * p)))
+            puerta = self.bg.subsurface((x0, y0, w0, h0)).copy()
+            puerta = pygame.transform.smoothscale(puerta, (ancho, h0))
+            screen.blit(puerta, (sx, y0))
 
     def build(self):
         self.build_pasillo_uni()       # fondo nuevo + objetos aparte. Lo que sigue es la version anterior (respaldo, ya no se ejecuta)
@@ -4255,7 +4386,7 @@ class UniversityCourtScene(ExplorableScene):
 
     def __init__(self, engine):
         bg, w = crear_fondo_ajustado(engine, "esena_universidad_cancha")
-        super().__init__(engine, "universidad_cancha", bg, w, floor=(470, 712), margen=(60, 60), smin=0.86)
+        super().__init__(engine, "universidad_cancha", bg, w, floor=(505, 712), margen=(60, 60), smin=0.86)
 
     def al_entrar(self):
         if "cancha" not in self.engine.visitadas:
@@ -4296,7 +4427,11 @@ class UniversityCourtScene(ExplorableScene):
 
     def build(self):
         self.spawn_default = (240, 640)
-        self.obstacles += [pygame.Rect(20, 500, 100, 50), pygame.Rect(1965, 500, 100, 50)]
+        pass  # (anterior, canastas pintadas en el fondo viejo) self.obstacles += [pygame.Rect(20, 500, 100, 50), pygame.Rect(1965, 500, 100, 50)]
+        # Ronda 9c: fondo de cancha nuevo (sin canastas) + canastas como objetos aparte con colision en la base
+        self.add_prop("bk_canasta_izq", 270, 612, altura=380, bloquea=False)
+        self.add_prop("bk_canasta_der", self.world_w - 270, 612, altura=380, bloquea=False)
+        self.obstacles += [pygame.Rect(150, 572, 145, 40), pygame.Rect(self.world_w - 295, 572, 145, 40)]
         self.add_portal((60, 560, 120, 150), "universidad", "Volver al patio de la universidad", spawn=(1560, 640), flecha_dir="izq")
         pass  # (quitado a peticion) self.add_cont("papelera", 560, 575, 85, "Papelera", vacio="Botellas de agua vacías.")
         pass  # (quitado a peticion) self.add_cont("caja", 1500, 585, 70, "Caja de balones", vacio="Balones pinchados. Ninguna pista.")
@@ -4311,8 +4446,8 @@ class UniversityCourtScene(ExplorableScene):
                 ["¿Eres el detective? Yo juego baloncesto, no a los misterios.", "Te reto a un uno contra uno."],
                 target_h=300, portrait="baloncestista_retrato", pose="idle", speed=0.0))
             rival.al_hablar = self._hablar_rival
-            rival.idle_ticks = 5          # driblando en su sitio
-            rival.flip_idle = True        # mira hacia donde entra Patrick
+            rival.idle_ticks = 14         # animacion afk (Ronda 9c; antes 5 al driblar)
+            rival.flip_idle = True        # mira hacia donde entra Patrick (el afk mira a la derecha)
         pass  # (quitado por exceso de objetos) self.add_cont("caja_archivo", 1700, 625, 62, "Caja de marcadores", vacio="Cuadernos de anotaciones de partidos.")
         pass  # (quitado por exceso de objetos) self.add_cont("papelera", 1250, 645, 85, "Papelera", vacio="Cinta adhesiva usada.")
 
@@ -4333,11 +4468,11 @@ class DeanOfficeScene(ExplorableScene):
                         spawn=(1440, 620), sfx="puerta", flecha_dir="izq")
         # pared (sin colision), alineados sobre los muebles
         self.add_prop("ob_d_cartel", 95, 190, altura=55, bloquea=False, decor=True)
-        self.add_prop("ob_d_mapa", 265, 150, altura=85, bloquea=False, decor=True)
-        self.add_prop("ob_d_retrato_a", 510, 150, altura=85, bloquea=False, decor=True)      # cuadros centrados sobre la libreria central (eje 560)
-        self.add_prop("ob_d_retrato_b", 610, 150, altura=85, bloquea=False, decor=True)
-        self.add_prop("ob_d_diploma_a", 820, 138, altura=55, bloquea=False, decor=True)      # diplomas centrados sobre la libreria pequena (eje 870), mismo nivel
-        self.add_prop("ob_d_diploma_b", 920, 138, altura=50, bloquea=False, decor=True)
+        self.add_prop("ob_d_mapa", 265, 176, altura=85, bloquea=False, decor=True)
+        self.add_prop("ob_d_retrato_a", 510, 176, altura=85, bloquea=False, decor=True)      # cuadros centrados sobre la libreria central (eje 560)
+        self.add_prop("ob_d_retrato_b", 610, 176, altura=85, bloquea=False, decor=True)
+        self.add_prop("ob_d_diploma_a", 820, 164, altura=55, bloquea=False, decor=True)      # diplomas centrados sobre la libreria pequena (eje 870), mismo nivel
+        self.add_prop("ob_d_diploma_b", 920, 164, altura=50, bloquea=False, decor=True)
         # muebles pegados a la pared del fondo (a escala de Patrick)
         self.add_cont("d_reloj", 265, 480, 300, "Reloj de pie", vacio="Marca las 23:48. Está parado desde hace días.")
         self.add_cont("d_librero_grande", 560, 462, 280, "Librería central", vacio="Tomos de cálculo. Ninguno parece abierto en meses.", bloquea=False)
@@ -5067,7 +5202,8 @@ class GameEngine:
             "izq": [f"gato_camina_{i}" for i in (1, 2, 3)],
             "der": [f"gato_camina_{i}" for i in (4, 5, 6)],
         }, "sprites", ref=("idle", 0), fijo=True)
-        self.baloncestista = SpriteSet(a, {"idle": [f"bask_riv_dr_{i}" for i in range(1, 13)], "habla": ["bask_pie_s"]}, "sprites", ref=("idle", 0), fijo=True)
+        self.baloncestista = SpriteSet(a, {"idle": [f"bk_riv_afk_{i}" for i in range(1, 9)], "habla": ["bk_riv_afk_3"]}, "sprites", ref=("idle", 0), fijo=True)      # Ronda 9c: animacion afk nueva
+        pass  # (anterior, driblando) SpriteSet(a, {"idle": [f"bask_riv_dr_{i}" for i in range(1, 13)], "habla": ["bask_pie_s"]}, "sprites", ref=("idle", 0), fijo=True)
         self.enfermera = SpriteSet(a, {
             "idle": _n("enfermera_n", "quieto", 1), "der": _n("enfermera_n", "der", 8),
             "habla": _n("enfermera_n", "habla", 6), "enojada": _n("enfermera_n", "enojada", 4),
@@ -5216,8 +5352,11 @@ class GameEngine:
         if npc.rol == "cho":
             return [self._cho(npc)]
         texto = npc.lines[npc.line_index % len(npc.lines)] if npc.lines else "..."
+        avatar = npc.portrait
+        if avatar == "secundario_nieves":        # Ronda 9c: Nathalia cambia de expresion segun la linea
+            avatar = ["nathalia_habla", "nathalia_nerviosa", "nathalia_habla", "nathalia_enojada"][npc.line_index % 4]
         npc.line_index += 1
-        return [{"speaker": npc.name, "text": texto, "avatar": npc.portrait}]
+        return [{"speaker": npc.name, "text": texto, "avatar": avatar}]
 
     def _faltantes(self):
         falt = [c for c in CLUES if not self.inventory.has_item(c["id"])]

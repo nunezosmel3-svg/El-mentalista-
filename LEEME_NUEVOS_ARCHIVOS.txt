@@ -116,3 +116,22 @@ Imagenes nuevas:
   * fondos/esena_campus_noche.jpeg ; fondos/esena_universidad_pasillo.jpeg (nuevo, con los casilleros azules en su sitio original;
     copia del anterior en elementos/respaldo_reemplazados/esena_universidad_pasillo_ronda9b.jpeg)
   * Sotano: caja electrica y puerta sin fondo blanco (esc_caja_electrica_*, esc_s_puerta_anim_*).
+
+RONDA 9d
+--------
+main.py (solo se AÑADIO codigo; lo anterior queda comentado con "pass  # (quitado ...)"):
+  * crear_fondo_ajustado(..., zoom=1.0): parametro nuevo para ampliar un fondo (se recorta por arriba).
+  * InvestigationScene: fondo ampliado x1.3; se quitaron escritorio y tablero de corcho; laboratorio nuevo
+    (banco, estante, vitrina + microscopio, computadora, tubos, centrifuga, placa petri). Las pistas siguen escondidas.
+  * UniversityHallScene: quitados casilleros izquierdos (animados), planta del medio y tablon 1; banco mas grande;
+    los casilleros PINTADOS de la pared derecha ahora se abren con animacion (render_extra) y guardan la pista.
+  * Basket1v1Overlay reescrito con sprites nuevos sin balon (bk_*): balon aparte, canasta nueva, fondo nuevo en cache
+    (menos lag), celebracion "SIU" del rival al encestar. UniversityCourtScene: fondo y canastas nuevas como objetos con colision;
+    Capitan Rivas usa la animacion afk (bk_riv_afk_*).
+  * InterrogationScene: fondo nuevo + mesa, sillas y archivador como objetos con colision.
+  * Pista evidencia_adn usa la carpeta nueva (pista_adn_carpeta). Nathalia cambia de expresion al hablar (nathalia_habla/nerviosa/enojada).
+  * Sotano: quitada la puerta animada (s_puerta). Despacho: cuadros 26 px mas abajo; planta sin halo blanco.
+  * Medico de guardia: hoja sentada (sent_medico_1..8) usada en la ficha de acusacion.
+Imagenes nuevas/cambiadas: assets/02_aliados/personajes_nuevos/bk_* y sent_medico_*; assets/03_escenografia/objetos_escenarios/lab_*, ob_i_*, bk_canasta_*;
+  fondos/esena_universidad_cancha.jpeg y esenario_interrogatorio_cbi.jpeg (copias anteriores en elementos/respaldo_reemplazados);
+  Patrick del menu (jane_poses/patrick_idle_*) sin fondo blanco (originales en elementos/respaldo_reemplazados/patrick_idle_ronda9c).
