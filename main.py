@@ -2429,6 +2429,11 @@ class AccusationOverlay(Overlay):
         self.rect_menu = pygame.Rect(650, 470, 300, 54)
 
     def handle(self, event):
+        if self.fase == "derrota" and event.type == pygame.KEYDOWN:   # perder obliga a reiniciar
+            if event.key in (pygame.K_ESCAPE, pygame.K_RETURN, pygame.K_e):
+                self.cerrar(False)
+                self.engine.nueva_partida()
+            return
         if event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
             if self.fase == "confirmar":
                 self.fase = "elegir"
@@ -2462,8 +2467,10 @@ class AccusationOverlay(Overlay):
         elif self.fase == "derrota":
             if self.rect_seguir.collidepoint(pos):
                 self.cerrar(False)
+                e.nueva_partida()
             elif self.rect_menu.collidepoint(pos):
                 self.cerrar(False)
+                e.nueva_partida()
                 e.change_scene("menu")
 
     def _acusar(self):
@@ -2499,7 +2506,7 @@ class AccusationOverlay(Overlay):
             for l in wrap_text(e.font_med, self.mensaje, r.w - 80)[:6]:
                 draw_text(screen, e.font_med, l, (240, 235, 235), (r.centerx, y), center=True)
                 y += 34
-            _boton(screen, e, self.rect_seguir, "Volver a investigar", True, (60, 90, 130))
+            _boton(screen, e, self.rect_seguir, "Reiniciar desde cero", True, (60, 90, 130))
             _boton(screen, e, self.rect_menu, "Menú principal", True, (110, 60, 60))
             return
         draw_text(screen, e.font_title, "¿QUIÉN ES EL CULPABLE?", (250, 214, 120), (ANCHO // 2, 36), center=True)
@@ -3182,6 +3189,11 @@ class ExplorableScene(Scene):
         seq = [{"speaker": "Patrick Jane", "text": d["jane"], "avatar": "patrick_jane"}]
         if c.id == "pista_despacho_carta":
             seq[0]["imagen"] = "pista_carta_n"      # la carta, vista de cerca
+        fp = {"evidencia_taza": "fp_taza", "evidencia_notas_matematicas": "fp_cuaderno", "pista_oficina_sobre": "fp_sobre",
+              "pista_archivo_expediente": "fp_expediente", "pista_pasillo_cables": "fp_cables",
+              "pista_universidad_papelera": "fp_pase"}.get(c.id)
+        if fp:
+            seq[0]["imagen"] = fp
         seq.append(self.engine.reaccion_aliado(d, self))
         if n == PISTAS_MINIMAS:
             seq.append({"speaker": "Teresa Lisbon", "text": "{nombre}, con esto una acusación ya se sostendría. "
@@ -3695,12 +3707,11 @@ class HallScene(ExplorableScene):
         self.add_luz("luz_aplique_pared", 1120, 150, 150, 70)
         self.add_luz("luz_aplique_pared", 2190, 150, 150, 70)
         # (a peticion) se quita la caja electrica del pasillo: solo queda la del sotano. Los cables cortados se guardan en el armario de mantenimiento
-        self.add_cont("armario", 960, 525, 150, "Armario de mantenimiento", clue="pista_pasillo_cables")
+        self.add_hot("Botonera del ascensor", (840, 458, 90, 50), clue="pista_pasillo_cables", area=(850, 300, 55, 90))
         pass  # (quitada a peticion) self.add_cont("caja_electrica", 2150, 530, 125, "Caja de conexiones del ascensor", clue="pista_pasillo_cables", bloquea=False)
         self.marcar_sutil("pista_pasillo_cables")
         self.marcar_sutil("pista_pasillo_huellas")
         self.add_cont("papelera", 1120, 645, 85, "Papelera", vacio="Vasos de café y un ticket de aparcamiento.")
-        self.add_cont("caja_archivo", 2350, 615, 62, "Caja de cartón", vacio="Bombillas de repuesto. Nada más.")
         self.add_npc(WalkingNPC(e, "Teresa Lisbon", e.lisbon, 1530, 1530, 640, target_h=280,
                                 portrait="lisbon_pensando", pose="libreta", rol="lisbon"))
 
@@ -4321,7 +4332,6 @@ class UniversityHallScene(ExplorableScene):
                                           area=(1906, 196, 52, 402))
         self._casillero_t = None
         self.add_prop("ob_u_planta_3", 1560, 618, altura=150)
-        self.add_prop("ob_u_banco_2", 1710, 660, altura=88)
         self.add_cont("papelera", 1930, 692, 90, "Papelera", vacio="Papel de caramelo y apuntes tachados sin valor.", falsa="falsa_labios")
         _e = self.engine
         if _e.profesor.frames:
@@ -5253,7 +5263,8 @@ class GameEngine:
             lista.append(fid)
             self.guardar()
         self.toast("Pista falsa descartada", f"{d['nombre']}  ·  {len(lista)}/{len(FALSAS)}")
-        seq = [{"speaker": "Patrick Jane", "text": d["jane"], "avatar": "patrick_jane", "imagen": fid}]
+        seq = [{"speaker": "Patrick Jane", "text": d["jane"], "avatar": "patrick_jane",
+                "imagen": {"falsa_reloj": "fp_reloj", "falsa_labios": "fp_labios"}.get(fid, fid)}]
         quien, av, txt = d["aliado"]
         seq.append({"speaker": quien, "text": txt, "avatar": av})
         self.dialogue.load_sequence(seq)
@@ -5299,6 +5310,9 @@ class GameEngine:
     def nueva_partida(self):
         self.inventory.clear()
         self.visitadas.clear()
+        self.progreso.clear()          # borra falsas, derrotas y retos
+        self.scenes.clear()            # las escenas se reconstruyen como al principio
+        self.toasts = []
         self.progreso.update({"partida": True, "pistas": [], "escena": "oficina", "caso_resuelto": False, "tutorial": False})
         self.guardar()
         self.change_scene("cinematica")
